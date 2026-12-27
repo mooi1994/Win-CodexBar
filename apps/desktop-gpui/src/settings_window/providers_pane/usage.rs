@@ -76,10 +76,9 @@ fn usage_bar(r: &Row) -> Div {
             .h(px(h))
             .bg(c)
     };
-    let fill = if r.exhausted {
-        crate::theme::current().error_row
-    } else {
-        crate::theme::current().accent
+    let fill = match r.level {
+        Some(level) => level.color(crate::theme::current()),
+        None => crate::theme::current().accent,
     };
     let gap: Hsla = rgba((crate::theme::current().bg << 8) | 0xe6).into();
     let mut bar = div()

@@ -28,7 +28,7 @@ use codexbar::local_usage_summary::{ProviderLocalUsageSummary, load_provider_loc
 use codexbar::locale::{LocaleKey, format_locale, get_text};
 use codexbar::settings::{Language, Settings};
 
-use crate::model::{Lane, Provider, RateWindow, SESSION_MINUTES, WEEK_MINUTES};
+use crate::model::{Lane, Level, Provider, RateWindow, SESSION_MINUTES, WEEK_MINUTES, level};
 
 /// Window padding around the content (floatbar/window.rs sizes to content + 8).
 const PAD: f32 = 4.0;
@@ -63,6 +63,15 @@ fn tone_for(w: &RateWindow, id: Option<ProviderId>, lane: &str, s: &Settings) ->
         }
         None => (70.0, 90.0),
     };
+    if let Some(id) = id
+        && let Some(level) = level(w, id.cli_name(), (high, critical))
+    {
+        return match level {
+            Level::Good => Tone::Ok,
+            Level::Low => Tone::Warn,
+            Level::Critical => Tone::Crit,
+        };
+    }
     let remaining = (100.0 - w.used).clamp(0.0, 100.0);
     if w.exhausted || remaining <= 100.0 - critical {
         Tone::Crit

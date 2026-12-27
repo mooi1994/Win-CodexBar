@@ -38,6 +38,10 @@ foreach ($p in $seed) {
         $w.resetsAt = $at.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
     }
 }
+# One bar of each color: Codex 66% left, Claude 18% left, Codex weekly 5% left.
+$codex = $seed | Where-Object providerId -eq 'codex'
+$codex.secondary.usedPercent = 95
+$codex.secondary.remainingPercent = 5
 $seedFile = Join-Path $env:TEMP 'fork-seed.json'
 ConvertTo-Json $seed -Depth 20 | Set-Content $seedFile -Encoding utf8NoBOM
 

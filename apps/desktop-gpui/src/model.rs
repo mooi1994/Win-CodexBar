@@ -242,6 +242,77 @@ pub enum RowKind {
     },
 }
 
+/// How much is left, for the bar color: green, yellow, red.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Level {
+    Good,
+    Low,
+    Critical,
+}
+
+impl Level {
+    pub fn color(self, pal: crate::theme::Palette) -> u32 {
+        match self {
+            Self::Good => pal.reserve,
+            Self::Low => 0xffcc00,
+            Self::Critical => pal.deficit,
+        }
+    }
+
+    /// `thresholds` are the used % at which quota counts as low and critical.
+    /// They are the warning settings, so the color changes at the bar's marks.
+    pub fn of_used(used: f64, (low, critical): (f64, f64)) -> Self {
+        if used >= critical.min(100.0) {
+            Self::Critical
+        } else if used >= low {
+            Self::Low
+        } else {
+            Self::Good
+        }
+    }
+
+    /// DeepSeek is prepaid: its bar is always full, so the money decides. Low
+    /// is ¥10 or less and critical is under ¥3, about $1.50 and $0.45.
+    fn of_balance(text: &str) -> Option<Self> {
+        let text = text.trim();
+        let (low, critical, amount) = if let Some(yuan) = text.strip_prefix('¥') {
+            (10.0, 3.0, yuan)
+        } else {
+            (1.5, 0.45, text.strip_prefix('$')?)
+        };
+        let amount: f64 = amount.replace(',', "").trim().parse().ok()?;
+        Some(if amount < critical {
+            Self::Critical
+        } else if amount <= low {
+            Self::Low
+        } else {
+            Self::Good
+        })
+    }
+}
+
+/// The color level of one window. `None` keeps the provider's own color: the
+/// window has no limit to measure against, or its usage was not reported.
+pub fn level(w: &RateWindow, provider: &str, thresholds: (f64, f64)) -> Option<Level> {
+    if w.informational || !w.usage_known {
+        return None;
+    }
+    if w.exhausted || w.used >= 100.0 {
+        return Some(Level::Critical);
+    }
+    let balance_only =
+        codexbar::core::ProviderId::from_cli_name(provider).is_some_and(|id| id.is_balance_only());
+    if w.minutes.is_none() && w.resets_at.is_none() {
+        if provider == "deepseek" {
+            return w.reset.as_deref().and_then(Level::of_balance);
+        }
+        if balance_only {
+            return None;
+        }
+    }
+    Some(Level::of_used(w.used, thresholds))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Marker {
     pub percent: f64,
@@ -259,6 +330,8 @@ pub struct Row {
     /// Draws the "Exhausted" line under the bar.
     pub exhausted: bool,
     pub fill: f64,
+    /// Bar color by what is left; `None` draws the provider's own color.
+    pub level: Option<Level>,
     pub pace_percent: Option<f64>,
     pub pace_deficit: bool,
     pub markers: Vec<Marker>,
@@ -1190,6 +1263,7 @@ fn bare(label: String, kind: RowKind, d: &Display) -> Row {
         detail_text: None,
         exhausted: false,
         fill: 0.0,
+        level: None,
         pace_percent: None,
         pace_deficit: false,
         markers: Vec::new(),
@@ -1391,6 +1465,19 @@ pub fn row(
         detail_text,
         exhausted: !compact && w.exhausted,
         fill,
+        level: level(
+            w,
+            provider,
+            d.warning(
+                provider,
+                if lane == Lane::Primary {
+                    "session"
+                } else {
+                    "weekly"
+                },
+            )
+            .unwrap_or(d.thresholds),
+        ),
         pace_percent,
         pace_deficit,
         markers: bar_markers(w, lane, provider, d),
@@ -1691,6 +1778,39 @@ mod tests {
         m.daily_target.as_mut().unwrap().unit = "%".into();
         let r = row("Monthly", &m, Lane::Secondary, "codex", &off, false, now());
         assert_eq!(r.meta_text, None);
+    }
+
+    #[test]
+    fn bar_color_changes_at_thirty_and_ten_percent_left() {
+        let at = |used: f64| r1("Session", &w(used, 300.0, None), Lane::Primary).level;
+        assert_eq!(at(0.0), Some(Level::Good));
+        assert_eq!(at(61.0), Some(Level::Good), "39% left");
+        assert_eq!(at(69.9), Some(Level::Good));
+        assert_eq!(at(70.0), Some(Level::Low));
+        assert_eq!(at(89.9), Some(Level::Low));
+        assert_eq!(at(90.0), Some(Level::Critical));
+        assert_eq!(at(100.0), Some(Level::Critical));
+        let mut unknown = w(0.0, 300.0, None);
+        unknown.usage_known = false;
+        assert_eq!(r1("Session", &unknown, Lane::Primary).level, None);
+    }
+
+    #[test]
+    fn deepseek_color_follows_the_money_left() {
+        let at = |provider: &str, text: &str| {
+            let mut x = w(0.0, 300.0, None);
+            x.minutes = None;
+            x.resets_at = None;
+            x.reset = Some(text.into());
+            level(&x, provider, WARNING_USED)
+        };
+        assert_eq!(at("deepseek", "¥25.00"), Some(Level::Good));
+        assert_eq!(at("deepseek", "¥3.92"), Some(Level::Low));
+        assert_eq!(at("deepseek", "¥2.99"), Some(Level::Critical));
+        assert_eq!(at("deepseek", "$5.00"), Some(Level::Good));
+        assert_eq!(at("deepseek", "$1.00"), Some(Level::Low));
+        assert_eq!(at("deepseek", "$0.10"), Some(Level::Critical));
+        assert_eq!(at("deepseek", "unavailable"), None);
     }
 
     #[test]

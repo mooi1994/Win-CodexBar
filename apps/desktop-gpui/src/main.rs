@@ -1377,6 +1377,11 @@ impl Panel {
     }
 
     fn bar(pal: crate::theme::Palette, r: &Row, color: u32, height: f32) -> Div {
+        // A stale reading keeps its gray; it says nothing about what is left now.
+        let color = match r.level {
+            Some(level) if color != pal.text_2 => level.color(pal),
+            _ => color,
+        };
         let x = |pct: f64| CONTENT_W * pct as f32 / 100.0;
         // UsageProgressBar masks: the panel shows through a gap at 90%, then a
         // thin tick sits on top.
