@@ -593,6 +593,8 @@ impl FloatBar {
 /// Colours for the three looks. The taskbar style is the light glass of
 /// FloatBar.css; otherwise float_bar_dark_text picks dark ink, else light ink.
 struct Palette {
+    /// Behind the whole bar, so light colors read on any wallpaper.
+    strip: Option<Hsla>,
     text: Hsla,
     pill_bg: Hsla,
     ink: u32,
@@ -610,6 +612,7 @@ fn palette(s: &Settings) -> Palette {
     const ON_LIGHT: [u32; 4] = [0x15803d, 0x854d0e, 0xc2410c, 0xb91c1c];
     if s.float_bar_style == "taskbar" {
         Palette {
+            strip: None,
             text: hex_alpha(0x182a36, 0.94),
             pill_bg: hex_alpha(0xd5e7f2, 0.74),
             ink: 0x192f3c,
@@ -617,6 +620,7 @@ fn palette(s: &Settings) -> Palette {
         }
     } else if s.float_bar_dark_text {
         Palette {
+            strip: None,
             text: hex_alpha(0x14161a, 0.95),
             pill_bg: hex_alpha(0xffffff, 0.55),
             ink: 0x14161a,
@@ -624,6 +628,7 @@ fn palette(s: &Settings) -> Palette {
         }
     } else {
         Palette {
+            strip: Some(hex_alpha(0x24262c, 0.96)),
             text: hex_alpha(0xffffff, 0.95),
             pill_bg: hex_alpha(0xffffff, 0.08),
             ink: 0xffffff,
@@ -903,6 +908,7 @@ impl Render for FloatBar {
             .focus_nav()
             .size_full()
             .on_mouse_move(cx.listener(|this, _, window, cx| this.sync_hover(window, cx)))
+            .when_some(pal.strip, |d, strip| d.bg(strip).rounded(px(6.0)))
             .p(px(PAD))
             .flex()
             .items_start()

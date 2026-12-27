@@ -163,7 +163,7 @@ fn place(
     screen: Bounds<Pixels>,
     vertical: bool,
 ) -> gpui::Point<Pixels> {
-    let (gap, pad) = (px(GAP), px(PAD));
+    let gap = px(GAP);
     // After the bar unless only the side before it has the room.
     let beside = |start: Pixels, end: Pixels, len: Pixels, limit: Pixels| {
         if end + gap + len > limit {
@@ -173,10 +173,10 @@ fn place(
         }
     };
     let (x, y) = if vertical {
-        let x = beside(bar.left(), bar.right() - pad, card.width, screen.right());
+        let x = beside(bar.left(), bar.right(), card.width, screen.right());
         (x, bar.top() + pill.top())
     } else {
-        let y = beside(bar.top(), bar.bottom() - pad, card.height, screen.bottom());
+        let y = beside(bar.top(), bar.bottom(), card.height, screen.bottom());
         (bar.left() + pill.left(), y)
     };
     let fit = |v: Pixels, low: Pixels, high: Pixels| v.min(high).max(low);
@@ -378,12 +378,12 @@ mod tests {
             (f32::from(p.x), f32::from(p.y))
         };
         // Under its pill.
-        assert_eq!(at(rect(500.0, 8.0, 300.0, 26.0), false), (570.0, 34.0));
+        assert_eq!(at(rect(500.0, 8.0, 300.0, 26.0), false), (570.0, 38.0));
         // Above a bar at the bottom, and never past the right edge.
         assert_eq!(at(rect(500.0, 1000.0, 300.0, 26.0), false), (570.0, 836.0));
-        assert_eq!(at(rect(1620.0, 8.0, 300.0, 26.0), false), (1600.0, 34.0));
+        assert_eq!(at(rect(1620.0, 8.0, 300.0, 26.0), false), (1600.0, 38.0));
         // Beside a vertical bar, on the side with room.
-        assert_eq!(at(rect(100.0, 200.0, 80.0, 200.0), true), (180.0, 204.0));
+        assert_eq!(at(rect(100.0, 200.0, 80.0, 200.0), true), (184.0, 204.0));
         assert_eq!(at(rect(1840.0, 200.0, 80.0, 200.0), true), (1516.0, 204.0));
     }
 

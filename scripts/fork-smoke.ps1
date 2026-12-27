@@ -172,6 +172,11 @@ foreach ($case in @(@('floatbar', 100), @('floatbar-bottom', ($screenH - 90)))) 
     Start-Sleep 12
     Save-Screen $name
     if ((Get-CardPixels) -gt 20) { throw "$name shows a card without the mouse" }
+    # The strip behind the pills keeps them readable on a light wallpaper.
+    $shot = [Drawing.Bitmap]::new((Join-Path $Out "$name.png"))
+    $edge = $shot.GetPixel(200, $top + 2)
+    $shot.Dispose()
+    if ($edge.R + $edge.G + $edge.B -gt 330) { throw "$name has no dark strip: $edge" }
     foreach ($pill in @(@(148, 'claude-1'), @(208, 'claude-2'), @(262, 'codex'), @(315, 'antigravity'), @(370, 'deepseek'))) {
         # Two steps, as a hand moves; a lone jump can count as no move.
         $null = [Fork.Input]::SetCursorPos($pill[0], $top + 13)
