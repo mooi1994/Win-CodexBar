@@ -24,6 +24,12 @@ function Save-Screen([string]$Name) {
     $g.Dispose(); $bmp.Dispose()
 }
 
+Add-Type -Namespace Fork -Name Input -MemberDefinition @'
+[DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+[DllImport("user32.dll")] public static extern void mouse_event(uint flags, int dx, int dy, int data, UIntPtr extra);
+[DllImport("user32.dll")] public static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);
+'@
+
 # Session resets in 2 h 10 min, weekly in 3 days.
 $seed = Get-Content (Join-Path $PSScriptRoot '..\apps\desktop-gpui\eval\seed3.json') -Raw | ConvertFrom-Json
 foreach ($p in $seed) {
@@ -35,12 +41,24 @@ foreach ($p in $seed) {
 $seedFile = Join-Path $env:TEMP 'fork-seed.json'
 ConvertTo-Json $seed -Depth 20 | Set-Content $seedFile -Encoding utf8NoBOM
 
-function Test-Window([string]$Name, [hashtable]$Vars) {
+function Test-Window([string]$Name, [hashtable]$Vars, [switch]$Scroll) {
     foreach ($k in $Vars.Keys) { Set-Item "env:$k" $Vars[$k] }
     $err = Join-Path $Out "$Name.err.log"
     $p = Start-Process $Exe -PassThru -RedirectStandardError $err
     Start-Sleep 20
     Save-Screen $Name
+    if ($Scroll) {
+        # Bottom of the page, then a little up: the reminder switch sits there.
+        $null = [Fork.Input]::SetCursorPos(620, 400)
+        foreach ($step in 1..60) { [Fork.Input]::mouse_event(0x0800, 0, 0, -480, [UIntPtr]::Zero); Start-Sleep -Milliseconds 30 }
+        Start-Sleep 2
+        Save-Screen "$Name-bottom"
+        foreach ($up in 1..2) {
+            foreach ($step in 1..4) { [Fork.Input]::mouse_event(0x0800, 0, 0, 120, [UIntPtr]::Zero); Start-Sleep -Milliseconds 30 }
+            Start-Sleep 1
+            Save-Screen "$Name-bottom-up$up"
+        }
+    }
     $p.Refresh()
     $alive = -not $p.HasExited
     if ($alive) { Stop-Process $p -Force; $p.WaitForExit() }
@@ -51,7 +69,7 @@ function Test-Window([string]$Name, [hashtable]$Vars) {
 
 Test-Window 'flyout' @{ CODEXBAR_SEED_USAGE_JSON = $seedFile; CODEXBAR_PROOF_WINDOW_ORIGIN = '40,20' }
 foreach ($id in 'claude', 'cursor') {
-    Test-Window "settings-$id" @{ CODEXBAR_SEED_USAGE_JSON = $seedFile; CODEXBAR_PROOF_MODE = "settings:providers:$id" }
+    Test-Window "settings-$id" @{ CODEXBAR_SEED_USAGE_JSON = $seedFile; CODEXBAR_PROOF_MODE = "settings:providers:$id" } -Scroll
 }
 Test-Window 'settings-notifications' @{ CODEXBAR_SEED_USAGE_JSON = $seedFile; CODEXBAR_PROOF_MODE = 'settings:notifications' }
 
@@ -62,3 +80,22 @@ Save-Screen 'toast'
 $p.WaitForExit()
 if ($p.ExitCode -ne 0) { throw "Windows refused the sample toast, exit code $($p.ExitCode)" }
 Write-Host 'PASS Windows accepted the sample reminder'
+
+# The hosted desktop is in Do Not Disturb, so no banner pops up. The toast has to
+# be in the notification center instead: read it back, then open the center.
+$read = @'
+[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
+[Windows.UI.Notifications.ToastNotificationManager]::History.GetHistory('CodexBar') | ForEach-Object { $_.Content.GetXml() }
+'@
+$xml = (powershell.exe -NoProfile -Command $read) -join "`n"
+Write-Host "Notification center holds: $xml"
+[Fork.Input]::keybd_event(0x5B, 0, 0, [UIntPtr]::Zero)
+[Fork.Input]::keybd_event(0x4E, 0, 0, [UIntPtr]::Zero)
+[Fork.Input]::keybd_event(0x4E, 0, 2, [UIntPtr]::Zero)
+[Fork.Input]::keybd_event(0x5B, 0, 2, [UIntPtr]::Zero)
+Start-Sleep 4
+Save-Screen 'notification-center'
+if ($xml -notmatch 'Claude session reset soon' -or $xml -notmatch 'of the quota is still unused') {
+    throw 'the sample reminder is not in the notification center'
+}
+Write-Host 'PASS the reminder is in the notification center'

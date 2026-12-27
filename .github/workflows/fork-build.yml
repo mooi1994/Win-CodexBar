@@ -30,12 +30,16 @@ jobs:
         shell: pwsh
         run: |
           $rust = (Get-Content scripts/circleci-pinned-rust.txt -Raw).Trim()
+          # The runner's TEMP is an 8.3 path (RUNNER~1), which tests that compare
+          # canonical paths cannot match.
+          $env:TEMP = $env:TMP = $env:RUNNER_TEMP
           rustup toolchain install $rust --profile minimal
           if ($LASTEXITCODE -ne 0) { throw 'rustup failed' }
           cargo "+$rust" test -p codexbar-base --lib
-          if ($LASTEXITCODE -ne 0) { throw 'codexbar-base tests failed' }
+          $base = $LASTEXITCODE
           cargo "+$rust" test -p codexbar-desktop-gpui
           if ($LASTEXITCODE -ne 0) { throw 'codexbar-desktop-gpui tests failed' }
+          if ($base -ne 0) { throw 'codexbar-base tests failed' }
 
   build:
     name: Build ${{ matrix.part }}
