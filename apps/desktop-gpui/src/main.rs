@@ -47,6 +47,7 @@ mod tray_plan;
 mod usage_spend;
 #[cfg(test)]
 mod view_tests;
+mod widget;
 mod window_place;
 
 use std::borrow::Cow;
@@ -2540,6 +2541,8 @@ fn main() {
         let proof = std::env::var("CODEXBAR_PROOF_MODE").ok();
         if proof.as_deref() == Some("floatbar") {
             floatbar::open(cx);
+        } else if proof.as_deref() == Some("widget") {
+            widget::start(cx);
         } else if let Some(tab) = proof.as_deref().and_then(|p| p.strip_prefix("settings:")) {
             // settings:providers:<id> also picks that provider (proof runs).
             let pane = tab.split(':').next().unwrap_or(tab);
@@ -2566,7 +2569,7 @@ fn main() {
         let bind_port = proof.is_none();
         let opens_floatbar = proof
             .as_deref()
-            .is_none_or(|p| p != "floatbar" && !p.starts_with("settings"));
+            .is_none_or(|p| p != "floatbar" && p != "widget" && !p.starts_with("settings"));
         if proof.is_none() {
             cx.spawn(async move |cx| {
                 cx.background_executor().timer(Duration::from_secs(2)).await;
@@ -2645,6 +2648,7 @@ fn main() {
                 if on {
                     cx.update(floatbar::open);
                 }
+                cx.update(widget::start);
             }
         })
         .detach();

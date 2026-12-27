@@ -1,0 +1,98 @@
+[
+ {
+  "providerId": "codex",
+  "displayName": "Codex",
+  "accountEmail": "codex@example.com",
+  "primaryLabel": "Session",
+  "primary": {
+   "usedPercent": 0,
+   "remainingPercent": 100,
+   "windowMinutes": 43200,
+   "resetsAt": "2027-01-26T11:00:00Z"
+  }
+ },
+ {
+  "providerId": "claude",
+  "displayName": "Claude",
+  "accountEmail": "first@example.com",
+  "primaryLabel": "Session (5h)",
+  "primary": {
+   "usedPercent": 61,
+   "remainingPercent": 39,
+   "windowMinutes": 300,
+   "resetsAt": "2026-12-27T13:42:00Z"
+  },
+  "secondaryLabel": "Weekly",
+  "secondary": {
+   "usedPercent": 0,
+   "remainingPercent": 100,
+   "windowMinutes": 10080,
+   "resetsAt": "2027-01-03T09:00:00Z"
+  }
+ },
+ {
+  "providerId": "claude",
+  "displayName": "Claude",
+  "accountEmail": "second@example.com",
+  "primaryLabel": "Session (5h)",
+  "primary": {
+   "usedPercent": 94,
+   "remainingPercent": 6,
+   "windowMinutes": 300,
+   "resetsAt": "2026-12-27T15:07:00Z"
+  },
+  "secondaryLabel": "Weekly",
+  "secondary": {
+   "usedPercent": 78,
+   "remainingPercent": 22,
+   "windowMinutes": 10080,
+   "resetsAt": "2026-12-30T01:00:00Z"
+  }
+ },
+ {
+  "providerId": "antigravity",
+  "displayName": "Antigravity",
+  "primaryLabel": "Gemini 5h",
+  "primary": {
+   "usedPercent": 0,
+   "remainingPercent": 100,
+   "windowMinutes": 300,
+   "resetsAt": "2026-12-27T16:59:00Z"
+  },
+  "secondaryLabel": "Gemini Weekly",
+  "secondary": {
+   "usedPercent": 8,
+   "remainingPercent": 92,
+   "windowMinutes": 10080,
+   "resetsAt": "2026-12-31T02:00:00Z"
+  },
+  "extraRateWindows": [
+   {
+    "id": "c5",
+    "title": "Claude 5-hour",
+    "window": {
+     "usedPercent": 0,
+     "windowMinutes": 300
+    }
+   },
+   {
+    "id": "cw",
+    "title": "Claude weekly",
+    "window": {
+     "usedPercent": 0,
+     "windowMinutes": 10080
+    }
+   }
+  ]
+ },
+ {
+  "providerId": "deepseek",
+  "displayName": "DeepSeek",
+  "primaryLabel": "Balance",
+  "balanceText": "¥3.92",
+  "primary": {
+   "usedPercent": 0,
+   "resetDescription": "¥3.92"
+  }
+ }
+]

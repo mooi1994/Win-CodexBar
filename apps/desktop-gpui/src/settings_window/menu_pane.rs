@@ -448,7 +448,69 @@ impl SettingsView {
             )
         });
 
+        // Desktop widget: no locale keys exist for it, so its texts are English.
+        let widget = crate::widget::config();
+        let widget_off = !widget.enabled;
+        let widget_show = self.toggle(
+            "menu-widget-enabled",
+            "Show desktop widget".into(),
+            widget.enabled,
+            |_, v, cx| crate::widget::change(|c| c.enabled = v, cx),
+            cx,
+        );
+        let widget_style = disabled_if(widget_off, || {
+            self.select(
+                "menu-widget-style",
+                vec![
+                    ("large".to_string(), "Large, two columns".into()),
+                    ("compact".to_string(), "Compact, one line each".into()),
+                ],
+                match widget.style {
+                    crate::widget::Style::Large => "large",
+                    crate::widget::Style::Compact => "compact",
+                },
+                |_, v, cx| {
+                    let style = if v == "compact" {
+                        crate::widget::Style::Compact
+                    } else {
+                        crate::widget::Style::Large
+                    };
+                    crate::widget::change(|c| c.style = style, cx);
+                },
+                cx,
+            )
+        });
+        let widget_top = disabled_if(widget_off, || {
+            self.toggle(
+                "menu-widget-on-top",
+                "Keep above other windows".into(),
+                widget.on_top,
+                |_, v, cx| crate::widget::change(|c| c.on_top = v, cx),
+                cx,
+            )
+        });
+
         let groups = vec![
+            Self::group_in(
+                pal,
+                Some("Desktop widget".into()),
+                vec![
+                    Self::field_in(
+                        pal,
+                        "Show desktop widget".into(),
+                        Some("Every provider and every Claude account on one card. Drag it by its top strip.".into()),
+                        widget_show,
+                    ),
+                    Self::field_in(pal, "Style".into(), None, widget_style),
+                    Self::field_in(
+                        pal,
+                        "Keep above other windows".into(),
+                        Some("Off: it stays on the desktop and other windows cover it.".into()),
+                        widget_top,
+                    ),
+                ],
+                None,
+            ),
             Self::group_in(
                 pal,
                 Some(t(K::MenuUsageSectionTitle)),

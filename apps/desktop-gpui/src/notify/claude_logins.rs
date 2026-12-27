@@ -1,6 +1,6 @@
-//! Upcoming-reset reminders for every saved Claude Code login. The provider row
-//! shows one Claude account; a second subscription's quota runs out unseen
-//! unless it is asked for on its own. Only the reminder uses it: the row, the
+//! Usage of every saved Claude Code login, for the upcoming-reset reminder and
+//! the desktop widget. The provider row shows one Claude account; a second
+//! subscription is unseen unless it is asked for on its own. The row, the other
 //! warnings and the active login stay as they are.
 use super::*;
 use codexbar::providers::claude::accounts::{self, AccountManager, ClaudeAccount};
@@ -10,7 +10,9 @@ use std::time::Instant;
 /// The other logins are asked at most this often, well inside the 30-minute lead
 /// of a session reminder and gentle on Claude's usage endpoint.
 const OTHER_LOGINS_EVERY: Duration = Duration::from_secs(9 * 60);
-static LAST_ASKED: Mutex<Option<Instant>> = Mutex::new(None);
+static LAST_ASKED: LastAsked = Mutex::new(None);
+/// When, and for which account ids.
+type LastAsked = Mutex<Option<(Instant, Vec<String>)>>;
 
 /// Saved Claude logins, read from disk without any request.
 #[derive(Debug, Default)]
@@ -21,11 +23,13 @@ pub(crate) struct ClaudeLogins {
 }
 
 impl ClaudeLogins {
-    /// Empty unless Claude, its reminder and reading its logins are all switched on.
+    /// Empty unless Claude and reading its logins are switched on, and the reminder
+    /// or the widget needs them.
     pub(crate) fn load(settings: &Settings) -> Self {
-        let wanted = settings.show_notifications
+        let reminds = settings.show_notifications
             && settings.upcoming_reset_notifications_enabled
-            && settings.provider_upcoming_reset_enabled(ProviderId::Claude)
+            && settings.provider_upcoming_reset_enabled(ProviderId::Claude);
+        let wanted = (reminds || crate::widget::config().enabled)
             && settings.claude_allow_reading_claude_code_credentials
             && settings
                 .enabled_providers
@@ -80,9 +84,15 @@ fn login_key(email: &str) -> String {
 }
 
 /// Asks for the usage of the logins the row does not show, off the main thread,
-/// and sends their reminders. A failed login is skipped until the next round.
+/// sends their reminders and hands them to the widget. A login that fails keeps
+/// its last reading there, if it has one.
 pub(crate) fn observe_other_claude_logins(logins: ClaudeLogins, cx: &mut App) {
-    if logins.others.is_empty() || !due(&LAST_ASKED, Instant::now()) {
+    if logins.others.is_empty() {
+        cx.set_global(crate::widget::OtherClaude::default());
+        return;
+    }
+    let ids = logins.others.iter().map(|(id, _)| id.clone()).collect();
+    if !due(&LAST_ASKED, ids, Instant::now()) {
         return;
     }
     let task = cx
@@ -94,7 +104,10 @@ pub(crate) fn observe_other_claude_logins(logins: ClaudeLogins, cx: &mut App) {
             ensure_manager(cx);
             let settings = Settings::load();
             let manager = &mut cx.global_mut::<Manager>().0;
-            for (email, row) in &rows {
+            for (email, reading) in &rows {
+                let Ok(row) = reading else {
+                    continue;
+                };
                 manager.observe_upcoming_resets(
                     ProviderId::Claude,
                     &login_key(email),
@@ -104,24 +117,42 @@ pub(crate) fn observe_other_claude_logins(logins: ClaudeLogins, cx: &mut App) {
                     Utc::now(),
                 );
             }
+            let before = std::mem::take(cx.default_global::<crate::widget::OtherClaude>()).0;
+            let rows = rows.into_iter().map(|(email, reading)| {
+                let last = before.iter().find(|(e, r)| *e == email && r.is_ok());
+                match (reading, last) {
+                    // An expired login needs its message; a passing failure does not.
+                    (Err((_, false)), Some((_, last))) => (email, last.clone()),
+                    (reading, _) => (email, reading.map_err(|(text, _)| text)),
+                }
+            });
+            let rows = rows.collect();
+            cx.set_global(crate::widget::OtherClaude(rows));
+            crate::settings_changed(cx);
         });
     })
     .detach();
 }
 
-/// True when the last ask is long enough ago; then this moment becomes the last ask.
-fn due(last: &Mutex<Option<Instant>>, now: Instant) -> bool {
+/// True when the last ask is long enough ago or was for other accounts; then
+/// this moment becomes the last ask.
+fn due(last: &LastAsked, ids: Vec<String>, now: Instant) -> bool {
     let mut last = last
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if last.is_some_and(|at| now.saturating_duration_since(at) < OTHER_LOGINS_EVERY) {
+    if last.as_ref().is_some_and(|(at, asked)| {
+        *asked == ids && now.saturating_duration_since(*at) < OTHER_LOGINS_EVERY
+    }) {
         return false;
     }
-    *last = Some(now);
+    *last = Some((now, ids));
     true
 }
 
-fn fetch_others(others: &[(String, String)]) -> Vec<(String, Provider)> {
+/// A login's reading, or its message and whether only a new sign-in helps.
+type Reading = Result<Provider, (String, bool)>;
+
+fn fetch_others(others: &[(String, String)]) -> Vec<(String, Reading)> {
     let Ok(rt) = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -130,10 +161,17 @@ fn fetch_others(others: &[(String, String)]) -> Vec<(String, Provider)> {
     };
     others
         .iter()
-        .filter_map(|(id, email)| {
-            let result = rt.block_on(accounts::fetch_usage(id)).ok()?;
-            let row = crate::live::to_provider(ProviderId::Claude, Ok(result), None, Utc::now());
-            Some((email.clone(), row))
+        .map(|(id, email)| {
+            let reading = match rt.block_on(accounts::fetch_usage(id)) {
+                Ok(result) => Ok(crate::live::to_provider(
+                    ProviderId::Claude,
+                    Ok(result),
+                    None,
+                    Utc::now(),
+                )),
+                Err(error) => Err(crate::widget::login_error(&error)),
+            };
+            (email.clone(), reading)
         })
         .collect()
 }
@@ -194,9 +232,15 @@ mod tests {
     fn other_logins_are_asked_at_most_every_nine_minutes() {
         let last = Mutex::new(None);
         let start = Instant::now();
-        assert!(due(&last, start));
-        assert!(!due(&last, start + Duration::from_secs(5 * 60)));
-        assert!(due(&last, start + Duration::from_secs(10 * 60)));
-        assert!(!due(&last, start + Duration::from_secs(15 * 60)));
+        let ask = |ids: &[&str], minutes: u64| {
+            let ids = ids.iter().map(|id| id.to_string()).collect();
+            due(&last, ids, start + Duration::from_secs(minutes * 60))
+        };
+        assert!(ask(&["b"], 0));
+        assert!(!ask(&["b"], 5));
+        assert!(ask(&["b"], 10));
+        assert!(!ask(&["b"], 15));
+        // A new or switched account does not wait.
+        assert!(ask(&["a"], 16));
     }
 }

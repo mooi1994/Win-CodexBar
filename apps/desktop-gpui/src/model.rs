@@ -242,10 +242,11 @@ pub enum RowKind {
     },
 }
 
-/// How much is left, for the bar color: green, yellow, red.
+/// How much is left, for the bar color: green, yellow, orange, red.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Level {
     Good,
+    Fair,
     Low,
     Critical,
 }
@@ -254,39 +255,46 @@ impl Level {
     pub fn color(self, pal: crate::theme::Palette) -> u32 {
         match self {
             Self::Good => pal.reserve,
-            Self::Low => 0xffcc00,
+            Self::Fair => 0xffcc00,
+            Self::Low => 0xff9500,
             Self::Critical => pal.deficit,
         }
     }
 
     /// `thresholds` are the used % at which quota counts as low and critical.
-    /// They are the warning settings, so the color changes at the bar's marks.
+    /// They are the warning settings, so orange and red start at the bar's marks.
+    /// Green ends at half.
     pub fn of_used(used: f64, (low, critical): (f64, f64)) -> Self {
         if used >= critical.min(100.0) {
             Self::Critical
         } else if used >= low {
             Self::Low
+        } else if used > 50.0 {
+            Self::Fair
         } else {
             Self::Good
         }
     }
 
-    /// DeepSeek is prepaid: its bar is always full, so the money decides. Low
-    /// is ¥10 or less and critical is under ¥3, about $1.50 and $0.45.
+    /// DeepSeek is prepaid: its bar is always full, so the money decides.
+    /// Green is over ¥10, yellow over ¥5, orange from ¥3 and red under it; in
+    /// dollars about $1.50, $0.75 and $0.45.
     fn of_balance(text: &str) -> Option<Self> {
         let text = text.trim();
-        let (low, critical, amount) = if let Some(yuan) = text.strip_prefix('¥') {
-            (10.0, 3.0, yuan)
+        let (good, fair, low, amount) = if let Some(yuan) = text.strip_prefix('¥') {
+            (10.0, 5.0, 3.0, yuan)
         } else {
-            (1.5, 0.45, text.strip_prefix('$')?)
+            (1.5, 0.75, 0.45, text.strip_prefix('$')?)
         };
         let amount: f64 = amount.replace(',', "").trim().parse().ok()?;
-        Some(if amount < critical {
-            Self::Critical
-        } else if amount <= low {
+        Some(if amount > good {
+            Self::Good
+        } else if amount > fair {
+            Self::Fair
+        } else if amount >= low {
             Self::Low
         } else {
-            Self::Good
+            Self::Critical
         })
     }
 }
@@ -1299,7 +1307,7 @@ pub fn balance_row(p: &Provider, d: &Display) -> Option<Row> {
 
 /// A window's title in the UI language (MenuCard.tsx). The model keeps the English
 /// one: `usage_key` and the Settings lists compare it.
-fn window_label(label: &str, w: &RateWindow, lane: Lane, lang: Language) -> String {
+pub(crate) fn window_label(label: &str, w: &RateWindow, lane: Lane, lang: Language) -> String {
     let key = match label {
         "Primary" => K::DetailWindowPrimary,
         "Secondary" => K::DetailWindowSecondary,
@@ -1781,11 +1789,12 @@ mod tests {
     }
 
     #[test]
-    fn bar_color_changes_at_thirty_and_ten_percent_left() {
+    fn bar_color_changes_at_fifty_thirty_and_ten_percent_left() {
         let at = |used: f64| r1("Session", &w(used, 300.0, None), Lane::Primary).level;
         assert_eq!(at(0.0), Some(Level::Good));
-        assert_eq!(at(61.0), Some(Level::Good), "39% left");
-        assert_eq!(at(69.9), Some(Level::Good));
+        assert_eq!(at(50.0), Some(Level::Good));
+        assert_eq!(at(50.5), Some(Level::Fair));
+        assert_eq!(at(69.9), Some(Level::Fair));
         assert_eq!(at(70.0), Some(Level::Low));
         assert_eq!(at(89.9), Some(Level::Low));
         assert_eq!(at(90.0), Some(Level::Critical));
@@ -1805,10 +1814,11 @@ mod tests {
             level(&x, provider, WARNING_USED)
         };
         assert_eq!(at("deepseek", "¥25.00"), Some(Level::Good));
+        assert_eq!(at("deepseek", "¥8.00"), Some(Level::Fair));
         assert_eq!(at("deepseek", "¥3.92"), Some(Level::Low));
         assert_eq!(at("deepseek", "¥2.99"), Some(Level::Critical));
         assert_eq!(at("deepseek", "$5.00"), Some(Level::Good));
-        assert_eq!(at("deepseek", "$1.00"), Some(Level::Low));
+        assert_eq!(at("deepseek", "$1.00"), Some(Level::Fair));
         assert_eq!(at("deepseek", "$0.10"), Some(Level::Critical));
         assert_eq!(at("deepseek", "unavailable"), None);
     }

@@ -67,7 +67,7 @@ fn tone_for(w: &RateWindow, id: Option<ProviderId>, lane: &str, s: &Settings) ->
         && let Some(level) = level(w, id.cli_name(), (high, critical))
     {
         return match level {
-            Level::Good => Tone::Ok,
+            Level::Good | Level::Fair => Tone::Ok,
             Level::Low => Tone::Warn,
             Level::Critical => Tone::Crit,
         };

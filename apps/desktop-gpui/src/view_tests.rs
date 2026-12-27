@@ -82,6 +82,7 @@ fn window_position_files_follow_the_settings_override() {
     for path in [
         crate::flyout_placement::file_path(),
         crate::floatbar::saved_path(),
+        crate::widget::config_path(),
     ] {
         let path = path.expect("a position file path");
         assert_eq!(

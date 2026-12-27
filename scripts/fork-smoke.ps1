@@ -45,6 +45,17 @@ $codex.secondary.remainingPercent = 5
 $seedFile = Join-Path $env:TEMP 'fork-seed.json'
 ConvertTo-Json $seed -Depth 20 | Set-Content $seedFile -Encoding utf8NoBOM
 
+# Widget data: two Claude accounts and every color.
+$items = Get-Content (Join-Path $PSScriptRoot '..\apps\desktop-gpui\eval\widget-seed.json') -Raw | ConvertFrom-Json
+$offset = (Get-Date).ToUniversalTime() - [datetime]::SpecifyKind([datetime]'2026-12-27T12:00:00', 'Utc')
+foreach ($p in $items) {
+    foreach ($w in @($p.primary, $p.secondary) | Where-Object { $_ -and $_.resetsAt }) {
+        $w.resetsAt = (([datetime]$w.resetsAt).ToUniversalTime() + $offset).ToString('yyyy-MM-ddTHH:mm:ssZ')
+    }
+}
+$widgetSeed = Join-Path $env:TEMP 'fork-widget-seed.json'
+ConvertTo-Json $items -Depth 20 | Set-Content $widgetSeed -Encoding utf8NoBOM
+
 function Test-Window([string]$Name, [hashtable]$Vars, [switch]$Scroll) {
     foreach ($k in $Vars.Keys) { Set-Item "env:$k" $Vars[$k] }
     $err = Join-Path $Out "$Name.err.log"
@@ -75,7 +86,60 @@ Test-Window 'flyout' @{ CODEXBAR_SEED_USAGE_JSON = $seedFile; CODEXBAR_PROOF_WIN
 foreach ($id in 'claude', 'cursor') {
     Test-Window "settings-$id" @{ CODEXBAR_SEED_USAGE_JSON = $seedFile; CODEXBAR_PROOF_MODE = "settings:providers:$id" } -Scroll
 }
+Test-Window 'settings-menu' @{ CODEXBAR_SEED_USAGE_JSON = $seedFile; CODEXBAR_PROOF_MODE = 'settings:menu' }
 Test-Window 'settings-notifications' @{ CODEXBAR_SEED_USAGE_JSON = $seedFile; CODEXBAR_PROOF_MODE = 'settings:notifications' }
+
+# The desktop widget: both styles, then on the desktop with a window over it and
+# after Show Desktop.
+function Send-WinKey([byte]$Key) {
+    [Fork.Input]::keybd_event(0x5B, 0, 0, [UIntPtr]::Zero)
+    [Fork.Input]::keybd_event($Key, 0, 0, [UIntPtr]::Zero)
+    [Fork.Input]::keybd_event($Key, 0, 2, [UIntPtr]::Zero)
+    [Fork.Input]::keybd_event(0x5B, 0, 2, [UIntPtr]::Zero)
+}
+$widgetDir = Join-Path $env:TEMP 'fork-widget'
+New-Item -ItemType Directory -Force $widgetDir | Out-Null
+$env:CODEXBAR_CONFIG = Join-Path $widgetDir 'settings.json'
+$env:CODEXBAR_PROOF_MODE = 'widget'
+$env:CODEXBAR_SEED_USAGE_JSON = $widgetSeed
+foreach ($case in @(@('large', 'true'), @('compact', 'true'), @('large', 'false'))) {
+    $style, $top = $case
+    $name = if ($top -eq 'true') { "widget-$style" } else { 'widget-desktop' }
+    "{`"style`":`"$style`",`"on_top`":$top}" | Set-Content (Join-Path $widgetDir 'desktop-widget.json') -Encoding utf8NoBOM
+    $p = Start-Process $Exe -PassThru -RedirectStandardError (Join-Path $Out "$name.err.log")
+    Start-Sleep 12
+    Save-Screen $name
+    if ($name -eq 'widget-large') {
+        # Click "Compact", then "On top", on the card; both choices must be saved.
+        $left = [Windows.Forms.SystemInformation]::PrimaryMonitorSize.Width - 640 - 24
+        foreach ($click in @(@(491, 'clicked-compact'), @(503, 'clicked-on-top'))) {
+            $null = [Fork.Input]::SetCursorPos($left + $click[0], 24 + 20)
+            Start-Sleep -Milliseconds 300
+            [Fork.Input]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero)
+            [Fork.Input]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
+            Start-Sleep 2
+            Save-Screen "widget-$($click[1])"
+        }
+        $saved = Get-Content (Join-Path $widgetDir 'desktop-widget.json') -Raw | ConvertFrom-Json
+        if ($saved.style -ne 'compact' -or $saved.on_top) { throw "clicks on the widget were not saved: $saved" }
+        Write-Host 'PASS the widget switches style and stacking by click'
+    }
+    if ($top -eq 'false') {
+        Send-WinKey 0x44
+        Start-Sleep 3
+        Save-Screen "$name-show-desktop"
+        $cover = Start-Process notepad -PassThru
+        Start-Sleep 4
+        Save-Screen "$name-covered"
+        Stop-Process $cover -Force -ErrorAction SilentlyContinue
+        Get-Process notepad -ErrorAction SilentlyContinue | Stop-Process -Force
+    }
+    $p.Refresh()
+    if ($p.HasExited) { throw "$name closed by itself, exit code $($p.ExitCode)" }
+    Stop-Process $p -Force; $p.WaitForExit()
+    Write-Host "PASS $name stays open"
+}
+Remove-Item env:CODEXBAR_CONFIG, env:CODEXBAR_PROOF_MODE, env:CODEXBAR_SEED_USAGE_JSON
 
 $p = Start-Process $Exe '--test-reset-reminder' -PassThru
 $null = $p.Handle
