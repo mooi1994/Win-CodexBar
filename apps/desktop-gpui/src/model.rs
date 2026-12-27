@@ -57,6 +57,8 @@ pub struct RateWindow {
     /// Absolute reset time; the tray recomputes pace from it at draw time.
     pub resets_at: Option<chrono::DateTime<chrono::Utc>>,
     pub regenerates: bool,
+    /// The provider reported this usage; false when 0% only means "not reported".
+    pub usage_known: bool,
     pub hidden: bool,
     pub informational: bool,
     pub exhausted: bool,
@@ -304,6 +306,7 @@ fn rate_window(v: &Value) -> Option<RateWindow> {
         reset: string(v, "resetDescription"),
         resets_at: string(v, "resetsAt").and_then(|s| date(&s)),
         regenerates: flag(v, "resetRegenerates"),
+        usage_known: true,
         hidden: flag(v, "hiddenOnCard"),
         informational: flag(v, "isInformational"),
         exhausted: flag(v, "isExhausted"),
@@ -1444,6 +1447,7 @@ mod tests {
             reset: Some("Resets in 2h 10m".into()),
             resets_at: None,
             regenerates: false,
+            usage_known: true,
             hidden: false,
             informational: false,
             exhausted: false,

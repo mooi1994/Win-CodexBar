@@ -122,6 +122,7 @@ fn window(
             .map(str::to_owned),
         resets_at: w.resets_at,
         regenerates: w.reset_regenerates,
+        usage_known: w.usage_known(),
         hidden: w.hidden_on_card,
         informational: w.is_informational,
         exhausted: w.is_exhausted(),
@@ -269,6 +270,7 @@ pub(crate) fn to_provider(
         let is_blocked = blocked.extra.get(i).copied().unwrap_or(false);
         let mut w = lane(&e.window, false, WEEKLY_FALLBACK_MINUTES, is_blocked);
         w.extra_id = Some(e.id.clone());
+        w.usage_known &= e.usage_known;
         p.windows.push((e.title.clone(), w, Lane::Extra));
     }
     (p.hidden_windows, p.windows) = std::mem::take(&mut p.windows)

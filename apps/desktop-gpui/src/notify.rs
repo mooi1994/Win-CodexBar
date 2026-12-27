@@ -15,12 +15,13 @@
 //! Seeded data never toasts: a seed env var short-circuits observe.
 use chrono::{DateTime, Utc};
 use codexbar::core::{ProviderId, UsagePace, emit_quota_threshold_hooks};
+use codexbar::locale::window_labels::localize_window_label;
 use codexbar::notifications::{
     CredentialAlertPolicy, LimitResetAccount, LimitResetObservation, LimitResetSample,
-    NotificationManager, PredictiveWarningWindow, WarningScope,
+    NotificationManager, PredictiveWarningWindow, UpcomingResetLane, WarningScope,
 };
 use codexbar::providers::deepseek::pricing::{PricingPeriod, status_at};
-use codexbar::settings::Settings;
+use codexbar::settings::{Language, Settings};
 use gpui::{App, Global};
 use std::cell::Cell;
 use std::path::Path;
@@ -226,6 +227,17 @@ fn observe_provider(
         settings,
     );
 
+    // A kept last-good row is stale: only a fresh reading may remind.
+    if !p.retained {
+        manager.observe_upcoming_resets(
+            id,
+            &identity.upcoming_reset_key(),
+            &upcoming_reset_lanes(p, settings.ui_language),
+            settings,
+            Utc::now(),
+        );
+    }
+
     observe_predictive_pace(
         manager,
         id,
@@ -235,6 +247,56 @@ fn observe_provider(
         observed_at,
         settings,
     );
+}
+
+/// The provider's quota windows for the upcoming-reset reminder. Left out: rows
+/// that are not a quota, usage the provider did not report (it reads as 0%
+/// used), quota that refills bit by bit, and windows a longer exhausted limit
+/// blocks, because what is left there cannot be used.
+fn upcoming_reset_lanes(p: &Provider, lang: Language) -> Vec<UpcomingResetLane> {
+    let mut lanes: Vec<UpcomingResetLane> = Vec::new();
+    for (index, (label, w, lane)) in p.windows.iter().enumerate() {
+        if w.informational || !w.usage_known || w.regenerates || w.block.is_some() {
+            continue;
+        }
+        let minutes = window_minutes(w);
+        let extra = matches!(lane, Lane::Tertiary | Lane::Extra);
+        let kind = if extra {
+            None
+        } else if is_session_reset_window(false, minutes) {
+            Some("session")
+        } else if is_weekly_reset_window(false, minutes) {
+            Some("weekly")
+        } else {
+            None
+        };
+        // Only the first window of a kind takes the plain name; a second one
+        // keeps its own label, so the two never share a receipt.
+        let label = match kind.filter(|kind| lanes.iter().all(|l| l.label != *kind)) {
+            Some(kind) => kind.to_string(),
+            None => {
+                localize_window_label(label, lang, Some(lang), w.minutes, w.extra_id.as_deref())
+            }
+        };
+        let id = match lane {
+            Lane::Primary => "primary".to_string(),
+            Lane::Secondary => "secondary".to_string(),
+            Lane::Tertiary => format!("tertiary-{index}"),
+            Lane::Extra => w
+                .extra_id
+                .clone()
+                .unwrap_or_else(|| format!("extra-{index}")),
+        };
+        lanes.push(UpcomingResetLane {
+            id,
+            label,
+            extra,
+            window_minutes: minutes,
+            resets_at: w.resets_at,
+            remaining_percent: w.remaining,
+        });
+    }
+    lanes
 }
 
 /// Dedupe key for one toast lane. Informational placeholders keep the plain key,
@@ -554,6 +616,14 @@ impl WarningIdentity {
         })
     }
 
+    /// Upcoming-reset receipt key. Unlike limit-reset detection it never skips:
+    /// a provider that names no account still has a reset worth a reminder.
+    fn upcoming_reset_key(&self) -> String {
+        Some(self.threshold_key())
+            .filter(|key| !key.is_empty())
+            .unwrap_or_else(|| self.provider.cli_name().to_string())
+    }
+
     /// Predictive-pace key: "{lane}:{email}" when both are known, else the unresolved key.
     fn predictive_key(&self) -> Option<String> {
         match self.account() {
@@ -570,6 +640,8 @@ impl WarningIdentity {
 
 #[cfg(test)]
 mod pricing_check_tests;
+#[cfg(test)]
+mod upcoming_reset_tests;
 
 #[cfg(test)]
 mod tests {

@@ -992,10 +992,11 @@ mod tests {
     }
 
     #[test]
-    fn reset_time_show_both_defaults_off_for_existing_settings_files() {
+    fn reset_time_defaults_fill_in_for_existing_settings_files() {
         let loaded: Settings =
-            serde_json::from_str(r#"{"reset_time_relative": false}"#).expect("load settings");
-        assert!(!loaded.reset_time_relative);
-        assert!(!loaded.reset_time_show_both);
+            serde_json::from_str(r#"{"reset_time_relative": true}"#).expect("load settings");
+        assert!(loaded.reset_time_relative, "a stored choice is kept");
+        assert!(loaded.reset_time_show_both);
+        assert!(loaded.upcoming_reset_notifications_enabled);
     }
 }

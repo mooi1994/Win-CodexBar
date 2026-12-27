@@ -458,7 +458,7 @@
       "query": "window=settings&tab=notifications&theme=dark",
       "size": [880, 620],
       "steps": [
-        { "expectText": ["Reset credit expiry reminders", "Reminds you 3 days, 1 day and 1 hour before a Codex limit reset credit expires.", "Upcoming reset warnings", "Warns for Codex before the weekly limit resets while quota is unused."] },
+        { "expectText": ["Reset credit expiry reminders", "Reminds you 3 days, 1 day and 1 hour before a Codex limit reset credit expires.", "Upcoming reset warnings", "Warns before a limit resets while quota is unused: 24 h and 1 h ahead for weekly and monthly limits, 1 h for daily limits, 30 min for 5-hour sessions."] },
         { "expectSelector": "input[aria-label=\"Reset credit expiry reminders\"]:checked" },
         { "click": { "selector": "input", "label": "Reset credit expiry reminders" } },
         { "expectCall": { "cmd": "update_settings", "args": { "patch": { "codexResetCreditExpiryNotificationsEnabled": false } } } },

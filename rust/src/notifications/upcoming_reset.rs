@@ -1,4 +1,8 @@
-//! Codex upcoming weekly-reset warnings, ported from upstream CodexBar's
+//! Upcoming-reset warnings for every provider that reports a reset time.
+//!
+//! [`due_lanes`] is the all-provider path: 24 h and 1 h before weekly and
+//! monthly boundaries, 1 h before daily ones and 30 min before a session's.
+//! The single weekly lane below it is the older Codex-only path, ported from upstream CodexBar's
 //! `UpcomingResetNotifications` (steipete/CodexBar #4849).
 //!
 //! Two stages lead the weekly boundary: an early warning 24 hours out and a
@@ -29,6 +33,13 @@ use crate::settings::Settings;
 const WEEKLY_WINDOW_MINUTES: u32 = 10_080;
 const EARLY_WARNING_LEAD: Duration = Duration::hours(24);
 const LAST_CALL_LEAD: Duration = Duration::hours(1);
+const SESSION_LAST_CALL_LEAD: Duration = Duration::minutes(30);
+/// Longest window treated as a session, as the limit-reset detector does.
+const SESSION_MAX_MINUTES: u32 = 360;
+const DAILY_MAX_MINUTES: u32 = 1_440;
+/// Providers recompute `resets_at` on each fetch, so the same boundary can
+/// move by seconds. Closer than this is one boundary.
+const BOUNDARY_TOLERANCE: Duration = Duration::minutes(5);
 
 const STORE_VERSION: u32 = 1;
 const STORE_RELATIVE_PATH: &str = "notifications/upcoming-reset-state-v1.json";
@@ -40,6 +51,8 @@ pub enum UpcomingResetStage {
     EarlyWarning,
     /// 1 hour before the boundary.
     LastCall,
+    /// 30 minutes before a session boundary.
+    SessionLastCall,
 }
 
 impl UpcomingResetStage {
@@ -48,11 +61,26 @@ impl UpcomingResetStage {
         match self {
             Self::EarlyWarning => EARLY_WARNING_LEAD,
             Self::LastCall => LAST_CALL_LEAD,
+            Self::SessionLastCall => SESSION_LAST_CALL_LEAD,
         }
     }
 
-    /// Firing order, earliest stage first.
-    const ALL: [Self; 2] = [Self::EarlyWarning, Self::LastCall];
+    /// Weekly and monthly stages in firing order, earliest first.
+    const LONG: &'static [Self] = &[Self::EarlyWarning, Self::LastCall];
+    const DAILY: &'static [Self] = &[Self::LastCall];
+    const SESSION: &'static [Self] = &[Self::SessionLastCall];
+
+    /// Stages for a window of `minutes`, earliest first. A window no longer
+    /// than an hour gets none: it would warn almost all the time. A provider
+    /// that reports a reset but no length gets the 1 h stage only.
+    fn for_window(minutes: Option<u32>) -> &'static [Self] {
+        match minutes {
+            Some(0..=60) => &[],
+            Some(61..=SESSION_MAX_MINUTES) => Self::SESSION,
+            Some(minutes) if minutes > DAILY_MAX_MINUTES => Self::LONG,
+            _ => Self::DAILY,
+        }
+    }
 }
 
 /// Fired stages for one reset boundary.
@@ -80,24 +108,35 @@ pub fn crossed_stage(
     resets_at: DateTime<Utc>,
     now: DateTime<Utc>,
 ) -> Option<(UpcomingResetStage, UpcomingResetState)> {
+    crossed_stage_of(UpcomingResetStage::LONG, previous, resets_at, now)
+}
+
+fn same_boundary(a: DateTime<Utc>, b: DateTime<Utc>) -> bool {
+    a.signed_duration_since(b).abs() <= BOUNDARY_TOLERANCE
+}
+
+/// [`crossed_stage`] over `stages`, which run earliest first.
+fn crossed_stage_of(
+    stages: &[UpcomingResetStage],
+    previous: Option<&UpcomingResetState>,
+    resets_at: DateTime<Utc>,
+    now: DateTime<Utc>,
+) -> Option<(UpcomingResetStage, UpcomingResetState)> {
     if resets_at <= now {
         return None;
     }
     let remaining = resets_at.signed_duration_since(now);
     let fired: &[UpcomingResetStage] = previous
-        .filter(|state| state.resets_at == resets_at)
+        .filter(|state| same_boundary(state.resets_at, resets_at))
         .map(|state| state.fired.as_slice())
         .unwrap_or(&[]);
     // Deepest first: the 1 h stage wins when both leads have elapsed.
-    for stage in [
-        UpcomingResetStage::LastCall,
-        UpcomingResetStage::EarlyWarning,
-    ] {
+    for &stage in stages.iter().rev() {
         if remaining > stage.lead() || fired.contains(&stage) {
             continue;
         }
         let mut recorded = fired.to_vec();
-        for earlier in UpcomingResetStage::ALL {
+        for &earlier in stages {
             if earlier.lead() >= stage.lead() && !recorded.contains(&earlier) {
                 recorded.push(earlier);
             }
@@ -132,18 +171,113 @@ pub fn decide_upcoming_reset(
     crossed_stage(previous, resets_at, now)
 }
 
+/// One quota window of a provider, as the all-provider reminder reads it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UpcomingResetLane {
+    /// Stable id of the window within its provider, part of the receipt key.
+    pub id: String,
+    /// Window name for the title; `session` and `weekly` are localized.
+    pub label: String,
+    /// A model-scoped or other side window. It only speaks for a boundary that
+    /// no main window shares.
+    pub extra: bool,
+    pub window_minutes: Option<u32>,
+    pub resets_at: Option<DateTime<Utc>>,
+    /// Percent still unused; `0` or non-finite is silent.
+    pub remaining_percent: f64,
+}
+
+/// A reminder that is due, with the receipts to store once it was shown.
+#[derive(Debug, PartialEq)]
+pub struct DueReset {
+    pub label: String,
+    pub resets_at: DateTime<Utc>,
+    pub remaining_percent: f64,
+    pub receipts: Vec<(String, UpcomingResetState)>,
+}
+
+/// Receipt key of one window. The main weekly window keeps the plain owner key
+/// the Codex-only path writes, so both desktop apps share its receipt.
+fn lane_state_key(provider: ProviderId, account_key: &str, lane: &UpcomingResetLane) -> String {
+    if !lane.extra && lane.label == "weekly" {
+        state_key(provider, account_key)
+    } else {
+        state_key(provider, &format!("{account_key}|{}", lane.id))
+    }
+}
+
+/// Reminders due now for one provider account. Windows that end together are
+/// one reminder: Cursor's pools share a billing cycle and Claude's model limits
+/// end with the weekly one, and nobody needs three toasts for that. The first
+/// main window with unused quota speaks for the group, and every window in the
+/// group is recorded so none of them repeats it.
+pub fn due_lanes(
+    provider: ProviderId,
+    account_key: &str,
+    lanes: &[UpcomingResetLane],
+    store: &mut UpcomingResetStore,
+    now: DateTime<Utc>,
+) -> Vec<DueReset> {
+    let mut groups: Vec<(
+        DateTime<Utc>,
+        &[UpcomingResetStage],
+        Vec<&UpcomingResetLane>,
+    )> = Vec::new();
+    for lane in lanes {
+        let stages = UpcomingResetStage::for_window(lane.window_minutes);
+        let Some(resets_at) = lane.resets_at.filter(|_| !stages.is_empty()) else {
+            continue;
+        };
+        match groups
+            .iter_mut()
+            .find(|(at, group, _)| *group == stages && same_boundary(*at, resets_at))
+        {
+            Some((_, _, members)) => members.push(lane),
+            None => groups.push((resets_at, stages, vec![lane])),
+        }
+    }
+
+    let mut due = Vec::new();
+    for (_, stages, members) in groups {
+        let has_main = members.iter().any(|lane| !lane.extra);
+        let Some((lane, resets_at)) = members
+            .iter()
+            .filter(|lane| !(has_main && lane.extra))
+            .find(|lane| lane.remaining_percent.is_finite() && lane.remaining_percent > 0.0)
+            .and_then(|lane| Some((*lane, lane.resets_at?)))
+        else {
+            continue;
+        };
+        let previous = store.state(&lane_state_key(provider, account_key, lane));
+        let Some((_, state)) = crossed_stage_of(stages, previous.as_ref(), resets_at, now) else {
+            continue;
+        };
+        due.push(DueReset {
+            label: lane.label.clone(),
+            resets_at,
+            remaining_percent: lane.remaining_percent,
+            receipts: members
+                .iter()
+                .map(|lane| (lane_state_key(provider, account_key, lane), state.clone()))
+                .collect(),
+        });
+    }
+    due
+}
+
 /// Title and body of the upcoming-reset toast. The account label is omitted
 /// when personal info is hidden or the label is blank.
 pub fn upcoming_reset_notification_copy(
     settings: &Settings,
     provider: ProviderId,
+    window: &str,
     resets_at: DateTime<Utc>,
     remaining_percent: f64,
     account_label: Option<&str>,
     now: DateTime<Utc>,
 ) -> (String, String) {
     let language = settings.ui_language;
-    let window_label = NotificationManager::window_label("weekly", language);
+    let window_label = NotificationManager::window_label(window, language);
     let title = locale::format_locale(
         language,
         LocaleKey::UpcomingResetNotificationTitle,

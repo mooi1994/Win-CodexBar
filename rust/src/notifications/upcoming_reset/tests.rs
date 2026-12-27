@@ -259,6 +259,7 @@ fn hide_personal_info_omits_account() {
     let (title, body) = upcoming_reset_notification_copy(
         &settings,
         ProviderId::Codex,
+        "weekly",
         at(BOUNDARY),
         40.0,
         Some("user@example.com"),
@@ -272,10 +273,183 @@ fn hide_personal_info_omits_account() {
     let (_, shown) = upcoming_reset_notification_copy(
         &enabled_settings(),
         ProviderId::Codex,
+        "weekly",
         at(BOUNDARY),
         40.0,
         Some("user@example.com"),
         at(BOUNDARY - HOUR),
     );
     assert!(shown.contains("user@example.com"), "{shown}");
+}
+
+// ── All-provider lanes ────────────────────────────────────────────────
+
+const MINUTE: i64 = 60;
+
+fn lane(id: &str, label: &str, minutes: u32, resets_at: i64, remaining: f64) -> UpcomingResetLane {
+    UpcomingResetLane {
+        id: id.to_string(),
+        label: label.to_string(),
+        extra: false,
+        window_minutes: Some(minutes),
+        resets_at: Some(at(resets_at)),
+        remaining_percent: remaining,
+    }
+}
+
+fn observe(
+    manager: &mut NotificationManager,
+    provider: ProviderId,
+    lanes: &[UpcomingResetLane],
+    seconds: i64,
+) -> Vec<String> {
+    manager.toasts.borrow_mut().clear();
+    manager.observe_upcoming_resets(provider, "owner", lanes, &enabled_settings(), at(seconds));
+    manager.toasts.borrow().clone()
+}
+
+#[test]
+fn stages_follow_the_window_length() {
+    // (window minutes, seconds before the boundary at which a toast appears)
+    let cases: [(u32, &[i64]); 5] = [
+        (300, &[30 * MINUTE]),
+        (1_440, &[HOUR]),
+        (10_080, &[24 * HOUR, HOUR]),
+        (43_200, &[24 * HOUR, HOUR]),
+        (60, &[]),
+    ];
+    for (minutes, expected) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let mut manager = NotificationManager::with_config_root(dir.path());
+        let lanes = [lane("primary", "Quota", minutes, BOUNDARY, 40.0)];
+        let mut fired = Vec::new();
+        // One refresh a minute, from two days out until after the reset.
+        for before in (-10..=2 * 24 * 60).rev().map(|m| m * MINUTE) {
+            if !observe(&mut manager, ProviderId::Cursor, &lanes, BOUNDARY - before).is_empty() {
+                fired.push(before);
+            }
+        }
+        assert_eq!(fired, expected, "window of {minutes} minutes");
+    }
+}
+
+#[test]
+fn every_named_provider_uses_the_plain_english_body() {
+    for provider in [
+        ProviderId::Claude,
+        ProviderId::Codex,
+        ProviderId::Gemini,
+        ProviderId::Cursor,
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut manager = NotificationManager::with_config_root(dir.path());
+        let toasts = observe(
+            &mut manager,
+            provider,
+            &[lane("secondary", "weekly", 10_080, BOUNDARY, 40.0)],
+            BOUNDARY - 23 * HOUR,
+        );
+        assert_eq!(
+            toasts,
+            [format!(
+                "{} weekly reset soon: 40% of the quota is still unused. It resets in {} and unused quota is lost.",
+                provider.display_name(),
+                format_countdown_until(at(BOUNDARY), at(BOUNDARY - 23 * HOUR)),
+            )]
+        );
+    }
+}
+
+#[test]
+fn a_reset_time_that_shifts_by_seconds_does_not_repeat() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut manager = NotificationManager::with_config_root(dir.path());
+    let mut count = 0;
+    for (i, jitter) in [0, 1, -2, 45, -30].into_iter().enumerate() {
+        let lanes = [lane("primary", "session", 300, BOUNDARY + jitter, 40.0)];
+        let now = BOUNDARY - 25 * MINUTE + i as i64 * MINUTE;
+        count += observe(&mut manager, ProviderId::Claude, &lanes, now).len();
+    }
+    assert_eq!(count, 1);
+    // The next session is a new boundary.
+    let next = BOUNDARY + 5 * HOUR;
+    let lanes = [lane("primary", "session", 300, next, 40.0)];
+    assert_eq!(
+        observe(&mut manager, ProviderId::Claude, &lanes, next - 20 * MINUTE).len(),
+        1
+    );
+}
+
+#[test]
+fn windows_that_end_together_make_one_toast() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut manager = NotificationManager::with_config_root(dir.path());
+    let mut lanes = [
+        lane("primary", "Total", 43_200, BOUNDARY, 40.0),
+        lane("secondary", "Auto", 43_200, BOUNDARY, 70.0),
+    ];
+    let now = BOUNDARY - 23 * HOUR;
+    assert_eq!(
+        observe(&mut manager, ProviderId::Cursor, &lanes, now).len(),
+        1
+    );
+    // Using up the first pool must not make the second one repeat it.
+    lanes[0].remaining_percent = 0.0;
+    assert!(observe(&mut manager, ProviderId::Cursor, &lanes, now + HOUR).is_empty());
+}
+
+#[test]
+fn a_model_limit_stays_quiet_when_its_main_limit_is_used_up() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut manager = NotificationManager::with_config_root(dir.path());
+    let mut opus = lane("opus", "Opus weekly", 10_080, BOUNDARY, 80.0);
+    opus.extra = true;
+    let weekly = lane("secondary", "weekly", 10_080, BOUNDARY, 0.0);
+    let now = BOUNDARY - 23 * HOUR;
+    assert!(
+        observe(
+            &mut manager,
+            ProviderId::Claude,
+            &[weekly, opus.clone()],
+            now
+        )
+        .is_empty()
+    );
+    // Alone at its boundary it does remind.
+    assert_eq!(
+        observe(&mut manager, ProviderId::Claude, &[opus], now).len(),
+        1
+    );
+}
+
+#[test]
+fn switches_silence_one_provider_or_all() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut manager = NotificationManager::with_config_root(dir.path());
+    let lanes = [lane("primary", "session", 300, BOUNDARY, 40.0)];
+    let now = at(BOUNDARY - 20 * MINUTE);
+    let mut settings = Settings::default();
+    settings.set_provider_upcoming_reset_enabled(ProviderId::Claude, false);
+    let json = serde_json::to_string(&settings).unwrap();
+    let settings: Settings = serde_json::from_str(&json).unwrap();
+    manager.observe_upcoming_resets(ProviderId::Claude, "owner", &lanes, &settings, now);
+    assert!(manager.toasts.borrow().is_empty());
+    manager.observe_upcoming_resets(ProviderId::Gemini, "owner", &lanes, &settings, now);
+    assert_eq!(manager.toasts.borrow().len(), 1, "other providers stay on");
+
+    let off = Settings {
+        upcoming_reset_notifications_enabled: false,
+        ..Settings::default()
+    };
+    manager.observe_upcoming_resets(ProviderId::Cursor, "owner", &lanes, &off, now);
+    assert_eq!(manager.toasts.borrow().len(), 1);
+}
+
+#[test]
+fn the_sample_reminder_shows_a_toast_and_stores_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let manager = NotificationManager::with_config_root(dir.path());
+    assert!(manager.send_sample_upcoming_reset(&Settings::default()));
+    assert!(manager.toasts.borrow()[0].starts_with("Claude session reset soon: 40% of the quota"));
+    assert!(!store_file(&dir).exists());
 }

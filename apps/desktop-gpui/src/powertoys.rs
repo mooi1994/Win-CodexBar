@@ -194,6 +194,7 @@ mod tests {
                     reset: Some("in 1h".into()),
                     resets_at: None,
                     regenerates: false,
+                    usage_known: true,
                     hidden: false,
                     informational: false,
                     exhausted: false,

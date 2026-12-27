@@ -23,6 +23,7 @@ pub use limit_reset::{
     LimitResetAccount, LimitResetObservation, LimitResetPersistence, LimitResetSample,
     LimitResetWindow, limit_reset_notification_copy, limit_reset_supported,
 };
+pub use upcoming_reset::UpcomingResetLane;
 
 /// Notification types
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -253,6 +254,9 @@ impl NotificationManager {
         if !settings.show_notifications || !settings.upcoming_reset_notifications_enabled {
             return;
         }
+        if !settings.provider_upcoming_reset_enabled(provider) {
+            return;
+        }
         let Some(owner) = owner else {
             return;
         };
@@ -267,6 +271,7 @@ impl NotificationManager {
         let (title, body) = upcoming_reset::upcoming_reset_notification_copy(
             settings,
             provider,
+            "weekly",
             new_state.resets_at,
             remaining,
             owner.label.as_deref(),
@@ -275,6 +280,72 @@ impl NotificationManager {
         if self.show_toast(&title, &body) {
             self.upcoming_reset.commit(state_key, new_state);
         }
+    }
+
+    /// Feed every quota window of one provider account into the upcoming-reset
+    /// notifier. As with the weekly observation, a receipt is stored only after
+    /// the toast was shown.
+    pub fn observe_upcoming_resets(
+        &mut self,
+        provider: ProviderId,
+        account_key: &str,
+        lanes: &[UpcomingResetLane],
+        settings: &Settings,
+        now: DateTime<Utc>,
+    ) {
+        if !settings.show_notifications
+            || !settings.upcoming_reset_notifications_enabled
+            || !settings.provider_upcoming_reset_enabled(provider)
+        {
+            return;
+        }
+        for due in
+            upcoming_reset::due_lanes(provider, account_key, lanes, &mut self.upcoming_reset, now)
+        {
+            if self.show_upcoming_reset(provider, &due, settings, now) {
+                for (key, state) in due.receipts {
+                    self.upcoming_reset.commit(key, state);
+                }
+            }
+        }
+    }
+
+    fn show_upcoming_reset(
+        &self,
+        provider: ProviderId,
+        due: &upcoming_reset::DueReset,
+        settings: &Settings,
+        now: DateTime<Utc>,
+    ) -> bool {
+        let (title, body) = upcoming_reset::upcoming_reset_notification_copy(
+            settings,
+            provider,
+            &due.label,
+            due.resets_at,
+            due.remaining_percent,
+            None,
+            now,
+        );
+        self.show_toast(&title, &body)
+    }
+
+    /// Sends one made-up Claude session reminder through the same rules and
+    /// toast code as a real one. It reads no account and stores no receipt.
+    /// Returns whether the system accepted the toast.
+    pub fn send_sample_upcoming_reset(&self, settings: &Settings) -> bool {
+        let now = Utc::now();
+        let lane = UpcomingResetLane {
+            id: "sample".to_string(),
+            label: "session".to_string(),
+            extra: false,
+            window_minutes: Some(300),
+            resets_at: Some(now + chrono::Duration::minutes(29)),
+            remaining_percent: 40.0,
+        };
+        let mut memory_only = upcoming_reset::UpcomingResetStore::new(None);
+        upcoming_reset::due_lanes(ProviderId::Claude, "sample", &[lane], &mut memory_only, now)
+            .first()
+            .is_some_and(|due| self.show_upcoming_reset(ProviderId::Claude, due, settings, now))
     }
 
     /// Observe a DeepSeek pricing period and notify once per observed transition.

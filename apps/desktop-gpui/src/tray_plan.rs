@@ -582,6 +582,7 @@ mod tests {
             reset: Some("Resets in 2h 10m".into()),
             resets_at: None,
             regenerates: false,
+            usage_known: true,
             hidden: false,
             informational: false,
             exhausted: false,

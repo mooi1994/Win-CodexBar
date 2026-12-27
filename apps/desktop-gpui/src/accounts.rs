@@ -208,6 +208,7 @@ fn rate_window(w: &Window) -> RateWindow {
         reset: None,
         resets_at: w.resets_at,
         regenerates: false,
+        usage_known: true,
         hidden: false,
         informational: false,
         exhausted: used >= 100.0,

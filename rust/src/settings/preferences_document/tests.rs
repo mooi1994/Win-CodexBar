@@ -188,7 +188,11 @@ fn round_trips_every_allowlisted_preference() {
 
 #[test]
 fn export_omits_reset_time_show_both_when_false() {
-    let exported = PreferencesDocument::from_settings(&Settings::default()).expect("export");
+    let settings = Settings {
+        reset_time_show_both: false,
+        ..Settings::default()
+    };
+    let exported = PreferencesDocument::from_settings(&settings).expect("export");
     assert!(!exported.to_json().contains("reset_time_show_both"));
 }
 

@@ -333,7 +333,10 @@ fn observe_reset_credits_toasts_each_due_notice_once() {
     let dir = tempfile::tempdir().unwrap();
     let mut manager = NotificationManager::with_config_root(dir.path());
     let observation = two_hour_observation(Utc::now());
-    let settings = Settings::default();
+    let settings = Settings {
+        reset_time_relative: true,
+        ..Settings::default()
+    };
 
     manager.observe_reset_credits(ProviderId::Codex, &observation, &settings);
     manager.observe_reset_credits(ProviderId::Codex, &observation, &settings);

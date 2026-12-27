@@ -23,6 +23,21 @@ impl Settings {
         self.provider_configs.entry(id).or_default()
     }
 
+    /// Whether `id` may post upcoming-reset reminders. On unless switched off
+    /// in the provider's settings; the global switch is checked separately.
+    pub fn provider_upcoming_reset_enabled(&self, id: ProviderId) -> bool {
+        self.provider_configs
+            .get(&id)
+            .and_then(|c| c.upcoming_reset_notifications_enabled)
+            .unwrap_or(true)
+    }
+
+    /// Stores the provider's reminder switch; on is the default, so it clears the entry.
+    pub fn set_provider_upcoming_reset_enabled(&mut self, id: ProviderId, enabled: bool) {
+        self.provider_config_mut(id)
+            .upcoming_reset_notifications_enabled = (!enabled).then_some(false);
+    }
+
     /// Cookie source for `id`. Kimi, Charm Hyper and Groq follow upstream's
     /// automatic default; providers with no specific default retain the
     /// legacy manual default.

@@ -31,6 +31,7 @@ mod quick_actions;
 mod quota_warnings;
 mod region;
 mod token_accounts;
+mod upcoming_reset;
 mod usage;
 mod usage_details;
 mod usage_item_visibility;
@@ -323,6 +324,7 @@ impl SettingsView {
 
         pane = pane.child(self.prov_accent_color(id, cx));
         pane = pane.child(self.prov_quota_warnings(id, cx));
+        pane = pane.child(self.prov_upcoming_reset(id, cx));
         pane = pane.child(self.prov_options(id, cx));
         pane = pane.child(self.prov_deepseek(id, cx));
         pane

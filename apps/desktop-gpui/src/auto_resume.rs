@@ -682,6 +682,7 @@ mod tests {
             reset: None,
             resets_at: None,
             regenerates: false,
+            usage_known: true,
             hidden: false,
             informational,
             exhausted,

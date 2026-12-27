@@ -934,15 +934,15 @@ impl Default for Settings {
             providers_sorted_alphabetically: false,
             providers_enabled_only: false,
             show_as_used: false,
-            enable_animations: true,   // Animations enabled by default
-            reset_time_relative: true, // Show relative times by default
-            reset_time_show_both: false,
+            enable_animations: true,    // Animations enabled by default
+            reset_time_relative: false, // Fork default: clock time
+            reset_time_show_both: true, // Fork default: clock time plus countdown
             show_reset_when_exhausted: false,
             predictive_pace_warning_enabled: false,
             predictive_pace_warning_lead_hours: 0,
             limit_reset_notifications_enabled: false,
             codex_reset_credit_expiry_notifications_enabled: true,
-            upcoming_reset_notifications_enabled: false,
+            upcoming_reset_notifications_enabled: true, // Fork default: on for every provider
             credential_expiry_notifications_enabled: false,
             session_quota_notifications_enabled: true,
             show_pace: true,

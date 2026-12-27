@@ -357,6 +357,7 @@ mod tests {
             reset: None,
             resets_at: Some(Utc.with_ymd_and_hms(2026, 12, 20, 0, 0, 0).unwrap()),
             regenerates: false,
+            usage_known: true,
             hidden: false,
             informational: false,
             exhausted: false,

@@ -1,0 +1,131 @@
+name: Fork build
+
+# This fork's own build. release.yml and unsigned-release-build.yml only accept
+# the upstream repository, so this one calls the documented local builder
+# (scripts/windows-release-build.ps1, docs/BUILDING.md) with the fork's URL.
+# Free GitHub-hosted runners only, no secrets, nothing is published.
+on:
+  push:
+    branches: [reset-reminders]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fork-build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  REPO_URL: https://github.com/${{ github.repository }}.git
+
+jobs:
+  tests:
+    name: Rust tests
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Shared backend and native app tests
+        shell: pwsh
+        run: |
+          $rust = (Get-Content scripts/circleci-pinned-rust.txt -Raw).Trim()
+          rustup toolchain install $rust --profile minimal
+          if ($LASTEXITCODE -ne 0) { throw 'rustup failed' }
+          cargo "+$rust" test -p codexbar-base --lib
+          if ($LASTEXITCODE -ne 0) { throw 'codexbar-base tests failed' }
+          cargo "+$rust" test -p codexbar-desktop-gpui
+          if ($LASTEXITCODE -ne 0) { throw 'codexbar-desktop-gpui tests failed' }
+
+  build:
+    name: Build ${{ matrix.part }}
+    runs-on: windows-latest
+    timeout-minutes: 120
+    strategy:
+      matrix:
+        part: [Tauri, Gpui, Cli]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.1
+      - name: Install release prerequisites
+        shell: pwsh
+        run: |
+          powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts/install-release-prerequisites.ps1 -RepoRoot . -SkipVelopack
+          if ($LASTEXITCODE -ne 0) { throw 'prerequisites failed' }
+      - name: Build
+        shell: pwsh
+        run: |
+          powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts/windows-release-build.ps1 -Ref $env:GITHUB_SHA -RepoUrl $env:REPO_URL -WorkRoot "$env:USERPROFILE\cb" -SkipVelopack -BuildPart ${{ matrix.part }} -PartsDir "$env:GITHUB_WORKSPACE\parts"
+          if ($LASTEXITCODE -ne 0) {
+            Get-ChildItem "$env:USERPROFILE\cb\assets\*.log" | ForEach-Object { "--- $_"; Get-Content $_ -Tail 80 }
+            throw 'build failed'
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: part-${{ matrix.part }}
+          path: parts
+          if-no-files-found: error
+          retention-days: 3
+
+  package:
+    name: Package installer and portable
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.1
+      - name: Install release prerequisites
+        shell: pwsh
+        run: |
+          powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts/install-release-prerequisites.ps1 -RepoRoot . -SkipVelopack
+          if ($LASTEXITCODE -ne 0) { throw 'prerequisites failed' }
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: part-*
+          merge-multiple: true
+          path: parts
+      - name: Package
+        shell: pwsh
+        run: |
+          powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts/windows-release-build.ps1 -Ref $env:GITHUB_SHA -RepoUrl $env:REPO_URL -WorkRoot "$env:USERPROFILE\cb" -SkipVelopack -BuildPart Package -PartsDir "$env:GITHUB_WORKSPACE\parts"
+          if ($LASTEXITCODE -ne 0) { throw 'packaging failed' }
+          New-Item -ItemType Directory -Force out | Out-Null
+          Copy-Item "$env:USERPROFILE\cb\assets\CodexBar*" out -Recurse
+          Get-ChildItem out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: codexbar-fork
+          path: out
+          if-no-files-found: error
+          retention-days: 30
+
+  smoke:
+    name: Open the app and show a sample reminder
+    needs: package
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: codexbar-fork
+          path: out
+      - name: App window, settings page and toast
+        shell: pwsh
+        run: ./scripts/fork-smoke.ps1 -Exe (Get-ChildItem out/*-portable.exe).FullName -Out shots
+      - name: Install and uninstall
+        if: always()
+        shell: pwsh
+        run: |
+          ./scripts/windows-smoke-install.ps1 -InstallerPath (Get-ChildItem out/*-Setup.exe).FullName
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: smoke-shots
+          path: shots
+          retention-days: 14

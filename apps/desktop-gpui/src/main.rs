@@ -2473,6 +2473,15 @@ fn main() {
         }
         return;
     }
+    // `--test-reset-reminder` shows one sample upcoming-reset toast and exits.
+    if std::env::args().nth(1).as_deref() == Some("--test-reset-reminder") {
+        let settings = codexbar::settings::Settings::load();
+        let shown = codexbar::notifications::NotificationManager::new()
+            .send_sample_upcoming_reset(&settings);
+        // Windows drops a toast whose process ends right away.
+        std::thread::sleep(Duration::from_secs(3));
+        std::process::exit(if shown { 0 } else { 1 });
+    }
     // Hands off to a running CodexBar (either app) inside claim().
     if let single_instance::Launch::Secondary = single_instance::claim() {
         return;

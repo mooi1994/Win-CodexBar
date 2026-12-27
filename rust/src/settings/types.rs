@@ -715,6 +715,10 @@ pub struct ProviderConfig {
     /// Per-window quota warning settings (Global, Custom or Off).
     #[serde(default, skip_serializing_if = "ProviderQuotaWarnings::is_empty")]
     pub quota_warnings: ProviderQuotaWarnings,
+    /// Upcoming-reset reminders for this provider; `None` means on. The global
+    /// switch still mutes every provider.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub upcoming_reset_notifications_enabled: Option<bool>,
     /// Claude-only: avoid keychain prompts when reading credentials.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub avoid_keychain_prompts: bool,
