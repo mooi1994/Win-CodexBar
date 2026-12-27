@@ -1,5 +1,5 @@
 //! Usage of every saved Claude Code login, for the upcoming-reset reminder and
-//! the desktop widget. The provider row shows one Claude account; a second
+//! the desktop widget and the float bar. The provider row shows one Claude account; a second
 //! subscription is unseen unless it is asked for on its own. The row, the other
 //! warnings and the active login stay as they are.
 use super::*;
@@ -23,13 +23,13 @@ pub(crate) struct ClaudeLogins {
 }
 
 impl ClaudeLogins {
-    /// Empty unless Claude and reading its logins are switched on, and the reminder
-    /// or the widget needs them.
+    /// Empty unless Claude and reading its logins are switched on, and the reminder,
+    /// the float bar or the widget needs them.
     pub(crate) fn load(settings: &Settings) -> Self {
         let reminds = settings.show_notifications
             && settings.upcoming_reset_notifications_enabled
             && settings.provider_upcoming_reset_enabled(ProviderId::Claude);
-        let wanted = (reminds || crate::widget::config().enabled)
+        let wanted = (reminds || settings.float_bar_enabled || crate::widget::config().enabled)
             && settings.claude_allow_reading_claude_code_credentials
             && settings
                 .enabled_providers

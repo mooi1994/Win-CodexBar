@@ -10,6 +10,9 @@
 //! float_bar_show_cost). The cost pill also has Tauri's estimate tag (on every
 //! pill) and a hover tooltip ("Provider: Today ... / period ... (estimate)"),
 //! drawn by a small CostTooltip view.
+//!
+//! This fork draws one pill per account with the provider's logo, colors it by
+//! what is left, and opens a card with the reset times on hover (hover_card.rs).
 
 use crate::KeyboardFocus;
 use gpui::{
@@ -29,57 +32,53 @@ use codexbar::locale::{LocaleKey, format_locale, get_text};
 use codexbar::settings::{Language, Settings};
 
 use crate::model::{Lane, Level, Provider, RateWindow, SESSION_MINUTES, WEEK_MINUTES, level};
+use crate::widget::{self, Account, OtherClaude};
 
 /// Window padding around the content (floatbar/window.rs sizes to content + 8).
 const PAD: f32 = 4.0;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Tone {
-    Ok,
-    Warn,
-    Crit,
-}
+mod hover_card;
 
 struct Segment {
     label: String,
     reset: Option<String>,
+    level: Option<Level>,
 }
 
 struct Pill {
     id: String,
-    tone: Tone,
+    name: String,
+    /// Tells the accounts of one provider apart; `None` for a single account.
+    number: Option<usize>,
     segments: Vec<Segment>,
+    /// Everything known about the account, for the hover card.
+    account: Account,
 }
 
-/// Remaining-% tone for one window (FloatBar.tsx `toneFor`).
-fn tone_for(w: &RateWindow, id: Option<ProviderId>, lane: &str, s: &Settings) -> Tone {
-    if w.informational {
-        return Tone::Ok;
+impl Pill {
+    /// The color of the border: the segment with the least left.
+    fn level(&self) -> Option<Level> {
+        self.segments
+            .iter()
+            .filter_map(|s| s.level)
+            .max_by_key(|l| *l as u8)
     }
-    let (high, critical) = match id {
-        Some(id) => {
-            let t = s.usage_thresholds(id, lane);
-            (t.high, t.critical)
+
+    fn title(&self) -> String {
+        match self.number {
+            Some(n) => format!("{} {n}", self.name),
+            None => self.name.clone(),
         }
-        None => (70.0, 90.0),
-    };
-    if let Some(id) = id
-        && let Some(level) = level(w, id.cli_name(), (high, critical))
-    {
-        return match level {
-            Level::Good | Level::Fair => Tone::Ok,
-            Level::Low => Tone::Warn,
-            Level::Critical => Tone::Crit,
-        };
     }
-    let remaining = (100.0 - w.used).clamp(0.0, 100.0);
-    if w.exhausted || remaining <= 100.0 - critical {
-        Tone::Crit
-    } else if remaining <= 100.0 - high {
-        Tone::Warn
-    } else {
-        Tone::Ok
-    }
+}
+
+/// What is left in one window, as a color step.
+fn level_of(w: &RateWindow, p: &Provider, lane: &str, s: &Settings) -> Option<Level> {
+    let thresholds = ProviderId::from_cli_name(&p.id).map_or((70.0, 90.0), |id| {
+        let t = s.usage_thresholds(id, lane);
+        (t.high, t.critical)
+    });
+    level(w, &p.id, thresholds)
 }
 
 /// "Resets in 2h 10m" -> "2h 10m" (FloatBar.tsx `inlineResetTime`).
@@ -179,61 +178,137 @@ fn visible<'a>(providers: &'a [Provider], s: &Settings) -> Vec<&'a Provider> {
     shown
 }
 
-fn pills(providers: &[Provider], s: &Settings) -> Vec<Pill> {
-    visible(providers, s)
+fn segments(p: &Provider, s: &Settings) -> Vec<Segment> {
+    if p.error.is_some() {
+        return vec![Segment::error()];
+    }
+    let shown = metrics(p, s);
+    // Only the headline gives way to the balance (FloatBar.tsx `showBalance`).
+    if let Some(balance) = p.balance()
+        && (p.windows.is_empty() || matches!(shown.as_slice(), [(_, "session")]))
+    {
+        return vec![Segment {
+            label: balance.to_string(),
+            reset: None,
+            level: shown.first().and_then(|(w, lane)| level_of(w, p, lane, s)),
+        }];
+    }
+    shown
         .into_iter()
-        .map(|p| {
-            let id = ProviderId::from_cli_name(&p.id);
-            if p.error.is_some() {
-                return Pill {
-                    id: p.id.clone(),
-                    tone: Tone::Crit,
-                    segments: vec![Segment {
-                        label: "!".into(),
-                        reset: None,
-                    }],
-                };
-            }
-            let shown = metrics(p, s);
-            // Only the headline gives way to the balance (FloatBar.tsx `showBalance`).
-            if let Some(balance) = p.balance()
-                && (p.windows.is_empty() || matches!(shown.as_slice(), [(_, "session")]))
-            {
-                return Pill {
-                    id: p.id.clone(),
-                    tone: shown
-                        .first()
-                        .map_or(Tone::Ok, |(w, lane)| tone_for(w, id, lane, s)),
-                    segments: vec![Segment {
-                        label: balance.to_string(),
-                        reset: None,
-                    }],
-                };
-            }
-            let mut tone = Tone::Ok;
-            let segments = shown
-                .into_iter()
-                .map(|(w, lane)| {
-                    let t = tone_for(&w, id, lane, s);
-                    if t as u8 > tone as u8 {
-                        tone = t;
-                    }
-                    Segment {
-                        label: label_for(&w, s),
-                        reset: s
-                            .float_bar_show_reset_inline
-                            .then(|| inline_reset(&w))
-                            .flatten(),
-                    }
-                })
-                .collect();
-            Pill {
-                id: p.id.clone(),
-                tone,
-                segments,
-            }
+        .map(|(w, lane)| Segment {
+            label: label_for(&w, s),
+            reset: s
+                .float_bar_show_reset_inline
+                .then(|| inline_reset(&w))
+                .flatten(),
+            level: level_of(&w, p, lane, s),
         })
         .collect()
+}
+
+impl Segment {
+    fn error() -> Self {
+        Self {
+            label: "!".into(),
+            reset: None,
+            level: Some(Level::Critical),
+        }
+    }
+}
+
+/// One pill per account. The accounts of a provider stay together, in the order
+/// the app lists them, at the place of the first; `others` are the Claude logins
+/// the provider row does not show.
+fn pills(
+    providers: &[Provider],
+    others: &[(String, Result<Provider, String>)],
+    s: &Settings,
+) -> Vec<Pill> {
+    let pill = |p: &Provider| Pill {
+        id: p.id.clone(),
+        name: p.name.clone(),
+        number: None,
+        segments: segments(p, s),
+        account: widget::account(p, p.email.clone(), s),
+    };
+    let mut ids: Vec<&str> = Vec::new();
+    for p in visible(providers, s) {
+        if !ids.contains(&p.id.as_str()) {
+            ids.push(&p.id);
+        }
+    }
+    let mut out = Vec::new();
+    for id in ids {
+        let mut accounts: Vec<Pill> = providers.iter().filter(|p| p.id == id).map(pill).collect();
+        if id == "claude" {
+            for (email, reading) in others {
+                // Right after a switch the row already shows this login.
+                let shown = accounts.iter().any(|a| {
+                    a.account
+                        .name
+                        .as_deref()
+                        .is_some_and(|name| name.eq_ignore_ascii_case(email))
+                });
+                if shown {
+                    continue;
+                }
+                let mut next = match reading {
+                    Ok(p) => pill(p),
+                    Err(error) => Pill {
+                        id: id.to_string(),
+                        name: accounts[0].name.clone(),
+                        number: None,
+                        segments: vec![Segment::error()],
+                        account: Account {
+                            name: None,
+                            error: Some(error.clone()),
+                            lines: Vec::new(),
+                        },
+                    },
+                };
+                next.account.name = Some(email.clone());
+                accounts.push(next);
+            }
+        }
+        let several = accounts.len() > 1;
+        for (index, a) in accounts.iter_mut().enumerate() {
+            a.number = several.then_some(index + 1);
+            if s.hide_personal_info {
+                a.account.name = None;
+            }
+        }
+        out.append(&mut accounts);
+    }
+    out
+}
+
+fn current_pills(s: &Settings, cx: &App) -> Vec<Pill> {
+    let others = cx
+        .try_global::<OtherClaude>()
+        .map_or(&[][..], |others| &others.0);
+    pills(&crate::store(cx).read(cx).providers, others, s)
+}
+
+/// The provider's logo in its color, or its letter when it has none.
+fn logo(id: &str, side: f32) -> gpui::AnyElement {
+    let color = rgb(match id {
+        "antigravity" => 0x4285f4,
+        "deepseek" => 0x4d6bfe,
+        _ => crate::accent(id),
+    });
+    match crate::provider_icons::icon(id) {
+        (Some(path), _) => svg()
+            .path(path)
+            .size(px(side))
+            .flex_none()
+            .text_color(color)
+            .into_any_element(),
+        (None, letter) => div()
+            .flex_none()
+            .text_color(color)
+            .child(letter)
+            .into_any_element(),
+    }
 }
 
 /// One cost pill: the labelled amounts for one provider.
@@ -376,6 +451,7 @@ pub struct FloatBar {
     last_origin: Option<(f32, f32)>,
     /// Counts moves so only the last one of a burst is written.
     save_gen: u64,
+    hover: hover_card::Hover,
     _bounds: Option<gpui::Subscription>,
     /// Settings loads started, for the reload-count tests.
     #[cfg(test)]
@@ -520,36 +596,39 @@ struct Palette {
     text: Hsla,
     pill_bg: Hsla,
     ink: u32,
-    warn: (u32, u32),
-    crit: (u32, u32),
+    /// Green, yellow, orange and red that read on this look.
+    levels: [u32; 4],
+}
+
+impl Palette {
+    fn level(&self, level: Level) -> Hsla {
+        rgb(self.levels[level as usize]).into()
+    }
 }
 
 fn palette(s: &Settings) -> Palette {
-    const LIGHT_WARN: (u32, u32) = (0xb45309, 0x92400e);
-    const LIGHT_CRIT: (u32, u32) = (0xb91c1c, 0x991b1b);
+    const ON_LIGHT: [u32; 4] = [0x15803d, 0x854d0e, 0xc2410c, 0xb91c1c];
     if s.float_bar_style == "taskbar" {
         Palette {
             text: hex_alpha(0x182a36, 0.94),
             pill_bg: hex_alpha(0xd5e7f2, 0.74),
             ink: 0x192f3c,
-            warn: LIGHT_WARN,
-            crit: LIGHT_CRIT,
+            levels: ON_LIGHT,
         }
     } else if s.float_bar_dark_text {
         Palette {
             text: hex_alpha(0x14161a, 0.95),
             pill_bg: hex_alpha(0xffffff, 0.55),
             ink: 0x14161a,
-            warn: LIGHT_WARN,
-            crit: LIGHT_CRIT,
+            levels: ON_LIGHT,
         }
     } else {
         Palette {
             text: hex_alpha(0xffffff, 0.95),
             pill_bg: hex_alpha(0xffffff, 0.08),
             ink: 0xffffff,
-            warn: (0xf59e0b, 0xfbbf24),
-            crit: (0xef4444, 0xfca5a5),
+            levels: [Level::Good, Level::Fair, Level::Low, Level::Critical]
+                .map(|level| level.color(crate::theme::DARK)),
         }
     }
 }
@@ -570,6 +649,7 @@ impl FloatBar {
             opened_at: Instant::now(),
             last_origin: None,
             save_gen: 0,
+            hover: hover_card::Hover::default(),
             _bounds: None,
             settings_loads: 0,
             usage_loads: 0,
@@ -587,7 +667,7 @@ impl Render for FloatBar {
         let k = f32::from(s.float_bar_scale.clamp(75, 200)) / 100.0;
         let vertical = s.float_bar_orientation == "vertical";
         let pal = palette(s);
-        let (text, pill_bg, warn, crit, ink) = (pal.text, pal.pill_bg, pal.warn, pal.crit, pal.ink);
+        let (text, pill_bg, ink) = (pal.text, pal.pill_bg, pal.ink);
         let providers = crate::store(cx).read(cx).providers.clone();
 
         // FloatBar.css: 1 px dots (white .7) on a 3 x 4 px grid, scaled.
@@ -629,13 +709,15 @@ impl Render for FloatBar {
                 }
             });
 
-        let pill_views = pills(&providers, s).into_iter().map(|p| {
-            let (border, color): (Hsla, Hsla) = match p.tone {
-                Tone::Ok => (rgb(crate::accent(&p.id)).into(), text),
-                Tone::Warn => (rgb(warn.0).into(), rgb(warn.1).into()),
-                Tone::Crit => (rgb(crit.0).into(), rgb(crit.1).into()),
-            };
+        let hovered = self.hover.pill;
+        let places = self.hover.places.clone();
+        places.borrow_mut().clear();
+        let pill_views = current_pills(s, cx).into_iter().enumerate().map(|(at, p)| {
+            let color_of = |level: Option<Level>, other| level.map_or(other, |l| pal.level(l));
+            let border = color_of(p.level(), rgb(crate::accent(&p.id)).into());
+            let places = places.clone();
             let mut pill = div()
+                .relative()
                 .flex()
                 .flex_none()
                 .items_center()
@@ -644,25 +726,47 @@ impl Render for FloatBar {
                 .py(px(1.0 * k))
                 .min_h(px(16.0 * k))
                 .rounded_full()
-                .bg(pill_bg)
+                .bg(if hovered == Some(at) {
+                    hex_alpha(ink, 0.24)
+                } else {
+                    pill_bg
+                })
                 .border_1()
                 .border_color(border)
-                .text_color(color);
+                .child(
+                    canvas(
+                        move |bounds, _, _| {
+                            let mut places = places.borrow_mut();
+                            if places.len() <= at {
+                                places.resize(at + 1, gpui::Bounds::default());
+                            }
+                            places[at] = bounds;
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full(),
+                );
             if vertical {
                 pill = pill.flex_col();
             }
-            if crate::has_icon(&p.id) {
+            pill = pill.child(logo(&p.id, 11.0 * k));
+            if let Some(number) = p.number {
                 pill = pill.child(
-                    svg()
-                        .path(SharedString::from(format!("icons/{}.svg", p.id)))
-                        .size(px(11.0 * k))
-                        .flex_none()
-                        .text_color(rgb(crate::accent(&p.id))),
+                    div()
+                        .text_size(px(8.0 * k))
+                        .text_color(text)
+                        .opacity(0.65)
+                        .child(number.to_string()),
                 );
             }
             let count = p.segments.len();
             for (i, seg) in p.segments.into_iter().enumerate() {
+                let color = color_of(seg.level, text);
                 let mut part = div()
+                    .text_color(color)
                     .flex()
                     .items_center()
                     .gap(px(4.0 * k))
@@ -798,6 +902,7 @@ impl Render for FloatBar {
         div()
             .focus_nav()
             .size_full()
+            .on_mouse_move(cx.listener(|this, _, window, cx| this.sync_hover(window, cx)))
             .p(px(PAD))
             .flex()
             .items_start()
@@ -979,6 +1084,7 @@ pub fn open(cx: &mut App) {
                     opened_at: Instant::now(),
                     last_origin: None,
                     save_gen: 0,
+                    hover: hover_card::Hover::default(),
                     _bounds: None,
                     #[cfg(test)]
                     settings_loads: 0,
@@ -1041,7 +1147,7 @@ pub(crate) fn value_place_labels(p: &Provider) -> Vec<String> {
         enabled_providers: std::iter::once(p.id.clone()).collect(),
         ..Settings::default()
     };
-    pills(std::slice::from_ref(p), &s)
+    pills(std::slice::from_ref(p), &[], &s)
         .iter()
         .flat_map(|pill| pill.segments.iter().map(|x| x.label.clone()))
         .collect()
@@ -1091,9 +1197,63 @@ mod tests {
             enabled_providers: std::iter::once(lumo.id.clone()).collect(),
             ..Settings::default()
         };
-        let pills = pills(&[lumo], &s);
+        let pills = pills(&[lumo], &[], &s);
         let labels: Vec<&str> = pills[0].segments.iter().map(|x| x.label.as_str()).collect();
         assert_eq!(labels, ["$12.34"]);
+    }
+
+    fn claude(email: &str, used: f64) -> Provider {
+        crate::model::load_providers_from(&format!(
+            r#"[{{"providerId":"claude","displayName":"Claude","accountEmail":"{email}",
+                "primary":{{"usedPercent":{used},"windowMinutes":300}},
+                "secondary":{{"usedPercent":36,"windowMinutes":10080}}}}]"#
+        ))
+        .remove(0)
+    }
+
+    #[test]
+    fn every_claude_login_has_its_own_numbered_pill() {
+        let codex = crate::model::load_providers_from(
+            r#"[{"providerId":"codex","displayName":"Codex",
+                "primary":{"usedPercent":20,"windowMinutes":300}}]"#,
+        )
+        .remove(0);
+        let others = vec![
+            ("two@example.com".to_string(), Ok(claude("", 78.0))),
+            // The row shows this one already.
+            ("ONE@example.com".to_string(), Ok(claude("", 1.0))),
+            ("three@example.com".to_string(), Err("Sign in again".into())),
+        ];
+        let s = Settings {
+            enabled_providers: ["claude", "codex"].map(String::from).into(),
+            ..Settings::default()
+        };
+        // Codex is used more, so it comes first; the Claude logins stay together.
+        let shown = pills(&[claude("one@example.com", 3.0), codex], &others, &s);
+        let read: Vec<_> = shown
+            .iter()
+            .map(|p| (p.title(), p.segments[0].label.clone(), p.level()))
+            .collect();
+        assert_eq!(
+            read,
+            [
+                ("Codex".into(), "80%".into(), Some(Level::Good)),
+                ("Claude 1".into(), "97%".into(), Some(Level::Good)),
+                ("Claude 2".into(), "22%".into(), Some(Level::Low)),
+                ("Claude 3".into(), "!".into(), Some(Level::Critical)),
+            ]
+        );
+        assert_eq!(shown[2].account.name.as_deref(), Some("two@example.com"));
+        assert_eq!(shown[2].account.lines.len(), 2, "session and weekly");
+        assert_eq!(shown[3].account.error.as_deref(), Some("Sign in again"));
+
+        let hidden = Settings {
+            hide_personal_info: true,
+            ..s
+        };
+        let shown = pills(&[claude("one@example.com", 3.0)], &others, &hidden);
+        assert!(shown.iter().all(|p| p.account.name.is_none()));
+        assert_eq!(shown.len(), 3, "a hidden email still tells logins apart");
     }
 
     #[test]

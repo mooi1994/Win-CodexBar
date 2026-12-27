@@ -141,6 +141,56 @@ foreach ($case in @(@('large', 'true'), @('compact', 'true'), @('large', 'false'
 }
 Remove-Item env:CODEXBAR_CONFIG, env:CODEXBAR_PROOF_MODE, env:CODEXBAR_SEED_USAGE_JSON
 
+# The float bar: every pill opens a card with its reset times while the mouse is
+# on it, under the bar or above it at the bottom of the screen, and leaving closes it.
+$cardColor = [Drawing.Color]::FromArgb(0x1f, 0x21, 0x26).ToArgb()
+function Get-CardPixels {
+    $b = [Windows.Forms.SystemInformation]::VirtualScreen
+    $bmp = [Drawing.Bitmap]::new($b.Width, $b.Height)
+    $g = [Drawing.Graphics]::FromImage($bmp)
+    $g.CopyFromScreen($b.Location, [Drawing.Point]::Empty, $b.Size)
+    $count = 0
+    for ($x = 0; $x -lt $b.Width; $x += 8) {
+        for ($y = 0; $y -lt $b.Height; $y += 8) { if ($bmp.GetPixel($x, $y).ToArgb() -eq $cardColor) { $count++ } }
+    }
+    $g.Dispose(); $bmp.Dispose()
+    $count
+}
+$barDir = Join-Path $env:TEMP 'fork-bar'
+New-Item -ItemType Directory -Force $barDir | Out-Null
+$env:CODEXBAR_CONFIG = Join-Path $barDir 'settings.json'
+$env:CODEXBAR_PROOF_MODE = 'floatbar'
+$env:CODEXBAR_SEED_USAGE_JSON = $widgetSeed
+'{"enabled_providers":["codex","claude","antigravity","deepseek"],"float_bar_enabled":true}' |
+    Set-Content $env:CODEXBAR_CONFIG -Encoding utf8NoBOM
+$screenH = [Windows.Forms.SystemInformation]::PrimaryMonitorSize.Height
+foreach ($case in @(@('floatbar', 100), @('floatbar-bottom', ($screenH - 90)))) {
+    $name, $top = $case
+    $env:CODEXBAR_PROOF_WINDOW_ORIGIN = "100,$top"
+    $null = [Fork.Input]::SetCursorPos(900, 400)
+    $p = Start-Process $Exe -PassThru -RedirectStandardError (Join-Path $Out "$name.err.log")
+    Start-Sleep 12
+    Save-Screen $name
+    if ((Get-CardPixels) -gt 20) { throw "$name shows a card without the mouse" }
+    foreach ($pill in @(@(148, 'claude-1'), @(208, 'claude-2'), @(262, 'codex'), @(315, 'antigravity'), @(370, 'deepseek'))) {
+        # Two steps, as a hand moves; a lone jump can count as no move.
+        $null = [Fork.Input]::SetCursorPos($pill[0], $top + 13)
+        Start-Sleep -Milliseconds 60
+        $null = [Fork.Input]::SetCursorPos($pill[0] + 1, $top + 13)
+        Start-Sleep -Milliseconds 1500
+        Save-Screen "$name-$($pill[1])"
+        if ((Get-CardPixels) -lt 60) { throw "$name $($pill[1]): no card under the mouse" }
+    }
+    $null = [Fork.Input]::SetCursorPos(900, 400)
+    Start-Sleep 1
+    if ((Get-CardPixels) -gt 20) { Save-Screen "$name-stuck"; throw "$name keeps its card after the mouse left" }
+    $p.Refresh()
+    if ($p.HasExited) { throw "$name closed by itself, exit code $($p.ExitCode)" }
+    Stop-Process $p -Force; $p.WaitForExit()
+    Write-Host "PASS $name opens and closes a card for every pill"
+}
+Remove-Item env:CODEXBAR_CONFIG, env:CODEXBAR_PROOF_MODE, env:CODEXBAR_SEED_USAGE_JSON, env:CODEXBAR_PROOF_WINDOW_ORIGIN
+
 $p = Start-Process $Exe '--test-reset-reminder' -PassThru
 $null = $p.Handle
 Start-Sleep 2

@@ -146,23 +146,23 @@ struct Section {
 }
 
 #[derive(Debug, PartialEq)]
-struct Account {
-    name: Option<String>,
-    error: Option<String>,
-    lines: Vec<Line>,
+pub(crate) struct Account {
+    pub(crate) name: Option<String>,
+    pub(crate) error: Option<String>,
+    pub(crate) lines: Vec<Line>,
 }
 
 #[derive(Debug, PartialEq)]
-struct Line {
-    label: String,
+pub(crate) struct Line {
+    pub(crate) label: String,
     /// "39%", or the money of a prepaid balance.
-    value: String,
+    pub(crate) value: String,
     /// "left" or "used"; empty for money.
-    suffix: &'static str,
+    pub(crate) suffix: &'static str,
     fill: f64,
     level: Option<Level>,
-    resets_at: Option<DateTime<Utc>>,
-    money: bool,
+    pub(crate) resets_at: Option<DateTime<Utc>>,
+    pub(crate) money: bool,
 }
 
 fn line(p: &Provider, label: &str, w: &RateWindow, lane: Lane, s: &Settings) -> Option<Line> {
@@ -218,7 +218,7 @@ fn line(p: &Provider, label: &str, w: &RateWindow, lane: Lane, s: &Settings) -> 
     })
 }
 
-fn account(p: &Provider, name: Option<String>, s: &Settings) -> Account {
+pub(crate) fn account(p: &Provider, name: Option<String>, s: &Settings) -> Account {
     let mut lines: Vec<Line> = p
         .windows
         .iter()
@@ -339,7 +339,7 @@ fn columns(sections: Vec<Section>) -> [Vec<Section>; 2] {
 
 // ── Drawing ───────────────────────────────────────────────────────────
 
-const TEXT: u32 = 0xf5f5f7;
+pub(crate) const TEXT: u32 = 0xf5f5f7;
 const MUTED: u32 = 0xa1a1a8;
 const DAY: u32 = 0xe4e4e8;
 
@@ -347,12 +347,12 @@ fn white(alpha: f32) -> Hsla {
     rgba(0xffff_ff00 | (alpha * 255.0).round() as u32).into()
 }
 
-fn ink(line: &Line) -> u32 {
+pub(crate) fn ink(line: &Line) -> u32 {
     line.level
         .map_or(TEXT, |level| level.color(crate::theme::DARK))
 }
 
-fn bar(line: &Line) -> Div {
+pub(crate) fn bar(line: &Line) -> Div {
     div()
         .relative()
         .w_full()
@@ -373,7 +373,7 @@ fn bar(line: &Line) -> Div {
         )
 }
 
-fn small(text: impl Into<SharedString>) -> Div {
+pub(crate) fn small(text: impl Into<SharedString>) -> Div {
     div()
         .text_size(px(12.0))
         .line_height(px(16.0))
