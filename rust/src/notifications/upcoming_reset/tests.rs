@@ -304,7 +304,14 @@ fn observe(
     seconds: i64,
 ) -> Vec<String> {
     manager.toasts.borrow_mut().clear();
-    manager.observe_upcoming_resets(provider, "owner", lanes, &enabled_settings(), at(seconds));
+    manager.observe_upcoming_resets(
+        provider,
+        "owner",
+        None,
+        lanes,
+        &enabled_settings(),
+        at(seconds),
+    );
     manager.toasts.borrow().clone()
 }
 
@@ -432,16 +439,16 @@ fn switches_silence_one_provider_or_all() {
     settings.set_provider_upcoming_reset_enabled(ProviderId::Claude, false);
     let json = serde_json::to_string(&settings).unwrap();
     let settings: Settings = serde_json::from_str(&json).unwrap();
-    manager.observe_upcoming_resets(ProviderId::Claude, "owner", &lanes, &settings, now);
+    manager.observe_upcoming_resets(ProviderId::Claude, "owner", None, &lanes, &settings, now);
     assert!(manager.toasts.borrow().is_empty());
-    manager.observe_upcoming_resets(ProviderId::Gemini, "owner", &lanes, &settings, now);
+    manager.observe_upcoming_resets(ProviderId::Gemini, "owner", None, &lanes, &settings, now);
     assert_eq!(manager.toasts.borrow().len(), 1, "other providers stay on");
 
     let off = Settings {
         upcoming_reset_notifications_enabled: false,
         ..Settings::default()
     };
-    manager.observe_upcoming_resets(ProviderId::Cursor, "owner", &lanes, &off, now);
+    manager.observe_upcoming_resets(ProviderId::Cursor, "owner", None, &lanes, &off, now);
     assert_eq!(manager.toasts.borrow().len(), 1);
 }
 
@@ -452,4 +459,29 @@ fn the_sample_reminder_shows_a_toast_and_stores_nothing() {
     assert!(manager.send_sample_upcoming_reset(&Settings::default()));
     assert!(manager.toasts.borrow()[0].starts_with("Claude session reset soon: 40% of the quota"));
     assert!(!store_file(&dir).exists());
+}
+
+#[test]
+fn two_accounts_each_remind_and_name_themselves() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut manager = NotificationManager::with_config_root(dir.path());
+    let lanes = [lane("primary", "session", 300, BOUNDARY, 40.0)];
+    let now = at(BOUNDARY - 20 * MINUTE);
+    let settings = enabled_settings();
+    for _ in 0..2 {
+        for email in ["one@example.com", "two@example.com"] {
+            manager.observe_upcoming_resets(
+                ProviderId::Claude,
+                email,
+                Some(email),
+                &lanes,
+                &settings,
+                now,
+            );
+        }
+    }
+    let toasts = manager.toasts.borrow();
+    assert_eq!(toasts.len(), 2, "{toasts:?}");
+    assert!(toasts[0].contains("Account one@example.com. 40% of the quota"));
+    assert!(toasts[1].contains("Account two@example.com. 40% of the quota"));
 }

@@ -509,7 +509,8 @@ fn start_fetch_round(store: Entity<Store>, interaction: RefreshInteraction, cx: 
         let fetched = live::fetch_all(&epochs_for_fetch, interaction, |provider, detail, stale| {
             let _ = settled_tx.unbounded_send((provider.clone(), detail.clone(), stale));
         });
-        (ids, fetched)
+        let logins = notify::ClaudeLogins::load(&settings);
+        (ids, fetched, logins)
     });
     let listener_store = store.clone();
     let listener_epochs = epochs.clone();
@@ -527,11 +528,12 @@ fn start_fetch_round(store: Entity<Store>, interaction: RefreshInteraction, cx: 
     })
     .detach();
     cx.spawn(async move |cx| {
-        let (ids, fetched) = task.await;
+        let (ids, fetched, logins) = task.await;
         let (rows_for_bg, edits) = cx.update(|cx| {
             let edits = store.read(cx).token_account_edits;
             let rows = publish_round(fetched, &epochs, &ids, cx);
-            notify::observe(&rows, cx);
+            notify::observe(&rows, &logins, cx);
+            notify::observe_other_claude_logins(logins, cx);
             (rows, edits)
         });
         let sources_task = cx.background_executor().spawn(async move {

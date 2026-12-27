@@ -527,7 +527,12 @@ impl SettingsView {
         let mut fields: Vec<AnyElement> = Vec::new();
         fields.push(section_caption(self.t(K::ClaudeAccountsHint)).into_any_element());
         if let Some(e) = error {
-            fields.push(section_caption(e).into_any_element());
+            // In the error color: in caption gray a failed sign-in read as "nothing happened".
+            fields.push(
+                section_caption(e)
+                    .text_color(rgb(crate::theme::current().error_row))
+                    .into_any_element(),
+            );
         }
         if let Some(m) = message {
             fields.push(section_caption(m).into_any_element());

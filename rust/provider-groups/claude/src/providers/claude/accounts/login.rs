@@ -57,11 +57,45 @@ pub fn executable() -> io::Result<PathBuf> {
             .extension()
             .is_none_or(|e| !e.eq_ignore_ascii_case("exe"))
     {
+        if let Some(native) = npm_native_executable(&path) {
+            return Ok(native);
+        }
         return Err(io::Error::other(
             "Account sign-in requires the native Claude Code executable. Install Claude Code using its native Windows installer.",
         ));
     }
     Ok(path)
+}
+
+/// npm leaves a small text file at `bin/claude.exe` when it could not fetch the
+/// real program, which is hundreds of megabytes.
+const MIN_NATIVE_BYTES: u64 = 1024 * 1024;
+
+/// The real `claude.exe` behind an npm shim. npm puts `claude.cmd` next to its
+/// global `node_modules`, and Claude Code 2.1.113 and newer ship the native
+/// program inside the package. Older packages are plain JavaScript: `None`.
+fn npm_native_executable(shim: &Path) -> Option<PathBuf> {
+    let scope = shim.parent()?.join("node_modules").join("@anthropic-ai");
+    let package = scope.join("claude-code");
+    let platform = if cfg!(target_arch = "aarch64") {
+        "claude-code-win32-arm64"
+    } else {
+        "claude-code-win32-x64"
+    };
+    [
+        package.join("bin").join("claude.exe"),
+        package
+            .join("node_modules")
+            .join("@anthropic-ai")
+            .join(platform)
+            .join("claude.exe"),
+        scope.join(platform).join("claude.exe"),
+    ]
+    .into_iter()
+    .find(|path| {
+        path.metadata()
+            .is_ok_and(|m| m.is_file() && m.len() >= MIN_NATIVE_BYTES)
+    })
 }
 
 fn command(executable: &Path, dir: &Path) -> Command {
@@ -377,6 +411,42 @@ pub fn require_cli_closed() -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn plant(path: &Path, bytes: u64) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::File::create(path).unwrap().set_len(bytes).unwrap();
+    }
+
+    #[test]
+    fn npm_shim_leads_to_the_native_program_inside_the_package() {
+        let dir = tempfile::tempdir().unwrap();
+        let shim = dir.path().join("claude.cmd");
+        let package = dir.path().join("node_modules/@anthropic-ai/claude-code");
+        plant(&shim, 100);
+        // A JavaScript-only package has no native program.
+        plant(&package.join("cli.js"), 2 * MIN_NATIVE_BYTES);
+        assert_eq!(npm_native_executable(&shim), None);
+        // Neither has a package whose native download failed: that is a stub.
+        plant(&package.join("bin/claude.exe"), 500);
+        assert_eq!(npm_native_executable(&shim), None);
+        // The platform package still holds the program then.
+        let platform = if cfg!(target_arch = "aarch64") {
+            "claude-code-win32-arm64"
+        } else {
+            "claude-code-win32-x64"
+        };
+        let nested = package
+            .join("node_modules/@anthropic-ai")
+            .join(platform)
+            .join("claude.exe");
+        plant(&nested, MIN_NATIVE_BYTES);
+        assert_eq!(npm_native_executable(&shim), Some(nested));
+        plant(&package.join("bin/claude.exe"), MIN_NATIVE_BYTES);
+        assert_eq!(
+            npm_native_executable(&shim),
+            Some(package.join("bin").join("claude.exe"))
+        );
+    }
 
     #[test]
     fn startup_cleanup_removes_only_uuid_login_directories() {

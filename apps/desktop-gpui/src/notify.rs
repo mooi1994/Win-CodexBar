@@ -29,11 +29,14 @@ use std::time::{Duration, SystemTime};
 
 use crate::model::{Lane, Provider, RateWindow};
 
+mod claude_logins;
+pub(crate) use claude_logins::{ClaudeLogins, observe_other_claude_logins};
+
 struct Manager(NotificationManager);
 
 impl Global for Manager {}
 
-pub fn observe(providers: &[Provider], cx: &mut App) {
+pub fn observe(providers: &[Provider], logins: &ClaudeLogins, cx: &mut App) {
     // Seeded (fixture) data must never toast, even if a caller forgets to skip it.
     if seed_data_present() {
         return;
@@ -58,7 +61,7 @@ pub fn observe(providers: &[Provider], cx: &mut App) {
                 }
                 continue;
             }
-            observe_provider(manager, id, p, &settings);
+            observe_provider(manager, id, p, logins, &settings);
             manager.observe_credential_recovery(id, &credential_account(id, p));
         }
         manager.retire_credential_episodes_except(&enabled);
@@ -182,6 +185,7 @@ fn observe_provider(
     manager: &mut NotificationManager,
     id: ProviderId,
     p: &Provider,
+    logins: &ClaudeLogins,
     settings: &Settings,
 ) {
     let primary = lane_window(p, Lane::Primary);
@@ -229,9 +233,11 @@ fn observe_provider(
 
     // A kept last-good row is stale: only a fresh reading may remind.
     if !p.retained {
+        let (key, label) = logins.reminder_account(id, p, &identity);
         manager.observe_upcoming_resets(
             id,
-            &identity.upcoming_reset_key(),
+            &key,
+            label.as_deref(),
             &upcoming_reset_lanes(p, settings.ui_language),
             settings,
             Utc::now(),

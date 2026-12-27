@@ -283,12 +283,14 @@ impl NotificationManager {
     }
 
     /// Feed every quota window of one provider account into the upcoming-reset
-    /// notifier. As with the weekly observation, a receipt is stored only after
+    /// notifier. `account_label` names the account in the toast; pass it only
+    /// when the provider has more than one. As with the weekly observation, a receipt is stored only after
     /// the toast was shown.
     pub fn observe_upcoming_resets(
         &mut self,
         provider: ProviderId,
         account_key: &str,
+        account_label: Option<&str>,
         lanes: &[UpcomingResetLane],
         settings: &Settings,
         now: DateTime<Utc>,
@@ -302,7 +304,7 @@ impl NotificationManager {
         for due in
             upcoming_reset::due_lanes(provider, account_key, lanes, &mut self.upcoming_reset, now)
         {
-            if self.show_upcoming_reset(provider, &due, settings, now) {
+            if self.show_upcoming_reset(provider, &due, account_label, settings, now) {
                 for (key, state) in due.receipts {
                     self.upcoming_reset.commit(key, state);
                 }
@@ -314,6 +316,7 @@ impl NotificationManager {
         &self,
         provider: ProviderId,
         due: &upcoming_reset::DueReset,
+        account_label: Option<&str>,
         settings: &Settings,
         now: DateTime<Utc>,
     ) -> bool {
@@ -323,7 +326,7 @@ impl NotificationManager {
             &due.label,
             due.resets_at,
             due.remaining_percent,
-            None,
+            account_label,
             now,
         );
         self.show_toast(&title, &body)
@@ -345,7 +348,9 @@ impl NotificationManager {
         let mut memory_only = upcoming_reset::UpcomingResetStore::new(None);
         upcoming_reset::due_lanes(ProviderId::Claude, "sample", &[lane], &mut memory_only, now)
             .first()
-            .is_some_and(|due| self.show_upcoming_reset(ProviderId::Claude, due, settings, now))
+            .is_some_and(|due| {
+                self.show_upcoming_reset(ProviderId::Claude, due, None, settings, now)
+            })
     }
 
     /// Observe a DeepSeek pricing period and notify once per observed transition.

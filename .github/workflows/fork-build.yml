@@ -37,6 +37,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'rustup failed' }
           cargo "+$rust" test -p codexbar-base --lib
           $base = $LASTEXITCODE
+          cargo "+$rust" test -p codexbar-providers-claude --lib accounts
+          if ($LASTEXITCODE -ne 0) { $base = $LASTEXITCODE }
           cargo "+$rust" test -p codexbar-desktop-gpui
           if ($LASTEXITCODE -ne 0) { throw 'codexbar-desktop-gpui tests failed' }
           if ($base -ne 0) { throw 'codexbar-base tests failed' }
